@@ -1,0 +1,28 @@
+[package]
+name = "luna-updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ed25519-dalek.workspace = true
+luna-audit = { path = "../luna-audit" }
+luna-boot = { path = "../luna-boot" }
+luna-comp = { path = "../luna-comp" }
+luna-pkg = { path = "../luna-pkg" }
+luna-tuf = { path = "../luna-tuf" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[[bin]]
+name = "luna-ctl"
+path = "src/bin/luna-ctl.rs"
+
+[lints]
+workspace = true

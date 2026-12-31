@@ -403,10 +403,14 @@ pub fn verify_composition(comp: &SystemComposition) -> Result<CompositionReport,
             {
                 return Err(CompError::InvalidMmioRange);
             }
-            if mmio_ranges
-                .iter()
-                .any(|existing| ranges_overlap(existing.base_paddr, existing.size_bytes, range.base_paddr, range.size_bytes))
-            {
+            if mmio_ranges.iter().any(|existing| {
+                ranges_overlap(
+                    existing.base_paddr,
+                    existing.size_bytes,
+                    range.base_paddr,
+                    range.size_bytes,
+                )
+            }) {
                 return Err(CompError::OverlappingMmioRange);
             }
             mmio_ranges.push(range.clone());
@@ -701,13 +705,41 @@ mod kani_proofs {
 
     #[kani::proof]
     fn verify_role_isolation_and_mmio_overlap() {
-        assert!(!role_may_receive_cap(TaskRole::App, CapKind::Untyped, false));
-        assert!(!role_may_receive_cap(TaskRole::App, CapKind::DeviceMmio, false));
-        assert!(!role_may_receive_cap(TaskRole::App, CapKind::IrqHandler, false));
-        assert!(!role_may_receive_cap(TaskRole::App, CapKind::Endpoint, true));
-        assert!(!role_may_receive_cap(TaskRole::TellModule, CapKind::CNode, false));
-        assert!(!role_may_receive_cap(TaskRole::PolicyEvaluator, CapKind::DeviceMmio, false));
-        assert!(!role_may_receive_cap(TaskRole::UserInterface, CapKind::Untyped, false));
+        assert!(!role_may_receive_cap(
+            TaskRole::App,
+            CapKind::Untyped,
+            false
+        ));
+        assert!(!role_may_receive_cap(
+            TaskRole::App,
+            CapKind::DeviceMmio,
+            false
+        ));
+        assert!(!role_may_receive_cap(
+            TaskRole::App,
+            CapKind::IrqHandler,
+            false
+        ));
+        assert!(!role_may_receive_cap(
+            TaskRole::App,
+            CapKind::Endpoint,
+            true
+        ));
+        assert!(!role_may_receive_cap(
+            TaskRole::TellModule,
+            CapKind::CNode,
+            false
+        ));
+        assert!(!role_may_receive_cap(
+            TaskRole::PolicyEvaluator,
+            CapKind::DeviceMmio,
+            false
+        ));
+        assert!(!role_may_receive_cap(
+            TaskRole::UserInterface,
+            CapKind::Untyped,
+            false
+        ));
 
         let a: u64 = kani::any();
         let sa: u64 = kani::any();

@@ -1,0 +1,49 @@
+[package]
+name = "lunacore-step5-child"
+autobins = false
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+one-shot-mutex = "0.2.1"
+sel4 = { path = "../../../../rust-sel4/crates/sel4" }
+sel4-dlmalloc = { path = "../../../../rust-sel4/crates/sel4-dlmalloc" }
+sel4-panicking-env = { path = "../../../../rust-sel4/crates/sel4-panicking/env" }
+sel4-runtime-common = { path = "../../../../rust-sel4/crates/sel4-runtime-common", features = ["sel4"] }
+
+[dependencies.sel4-panicking]
+path = "../../../../rust-sel4/crates/sel4-panicking"
+features = ["personality", "panic-handler", "alloc"]
+
+[[bin]]
+name = "uart-driver"
+path = "src/bin/uart-driver.rs"
+
+[[bin]]
+name = "console-broker"
+path = "src/bin/console-broker.rs"
+
+[[bin]]
+name = "audit-service"
+path = "src/bin/audit-service.rs"
+
+[[bin]]
+name = "policy-evaluator"
+path = "src/bin/policy-evaluator.rs"
+
+[[bin]]
+name = "orbit-supervisor"
+path = "src/bin/orbit-supervisor.rs"
+
+[[bin]]
+name = "tui-session"
+path = "src/bin/tui-session.rs"
+
+[[bin]]
+name = "example-app"
+path = "src/bin/example-app.rs"
+
+[[bin]]
+name = "example-app-v2"
+path = "src/bin/example-app-v2.rs"

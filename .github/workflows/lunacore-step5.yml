@@ -1,0 +1,64 @@
+name: LunaCore Step 5 — Composition, Audit Chain, Restart & Revocation
+
+on:
+  push:
+    paths:
+      - "security/policies/step5-composition.json"
+      - "scripts/gen_step5_manifest.py"
+      - "scripts/verify_composition.py"
+      - "scripts/lunacore-step5-build.sh"
+      - "platform/lunacore/step5/**"
+      - ".github/workflows/lunacore-step5.yml"
+  pull_request:
+    paths:
+      - "security/policies/step5-composition.json"
+      - "scripts/gen_step5_manifest.py"
+      - "scripts/verify_composition.py"
+      - "scripts/lunacore-step5-build.sh"
+      - "platform/lunacore/step5/**"
+      - ".github/workflows/lunacore-step5.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lunacore-step5-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  step5-aarch64-qemu:
+    name: Step 5 AArch64 seL4 composition boot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout LunaOS (SHA-256 Git object format)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          git init --quiet --object-format=sha256 --initial-branch=step5
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --quiet --depth=1 origin "${GITHUB_SHA}"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Install pinned Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+        with:
+          enable_kvm: false
+          extra_nix_config: |
+            extra-substituters = https://coliasgroup.cachix.org
+            extra-trusted-public-keys = coliasgroup.cachix.org-1:vYRVaHS5FCjsGmVVXlzF5LaIWjeEK17W+MHxK886zIE=
+
+      - name: Verify composition, build Step 5 twice, and boot QEMU
+        shell: bash
+        run: bash scripts/lunacore-step5-build.sh
+
+      - name: Upload Step 5 logs, hashes, report, and manifest
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lunacore-step5-aarch64-${{ github.sha }}
+          path: out/lunacore-step5/artifacts/
+          if-no-files-found: warn
+          retention-days: 30

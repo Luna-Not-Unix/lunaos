@@ -11,6 +11,8 @@ members = [
     "crates/luna-pkg",
     "crates/luna-comp",
     "crates/luna-boot",
+    "crates/luna-boot-uefi",
+    "crates/luna-updater",
 ]
 
 [workspace.package]

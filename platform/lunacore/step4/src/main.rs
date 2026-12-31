@@ -23,6 +23,7 @@ const APP_DEVICE_ELF: &[u8] = include_bytes!(env!("CHILD_APP_DEVICE_ELF"));
 const APP_RESOURCE_ELF: &[u8] = include_bytes!(env!("CHILD_APP_RESOURCE_ELF"));
 
 const CSPACE_SIZE_BITS: usize = 3;
+const FAULT_EP_CHILD_SLOT: usize = 7;
 const CAP_FAULT_LABEL: sel4::Word = 1;
 const VM_FAULT_LABEL: sel4::Word = 5;
 const SERVICE_POOL_SIZE_BITS: usize = 16;
@@ -456,10 +457,18 @@ fn spawn_task<'a>(
     }
 
     let tcb = allocator.allocate_fixed_sized::<sel4::cap_type::Tcb>();
-    let fault_slot = allocator.next_root_fault_cap(fault_endpoint_source, badge);
+    // On non-MCS seL4 17.0.0, tcb_configure resolves fault_ep in the child's
+    // CSpace at fault time, not in the caller's CSpace.
+    mint_into_child(
+        child_cnode,
+        FAULT_EP_CHILD_SLOT,
+        fault_endpoint_source,
+        sel4::CapRights::write_only(),
+        badge,
+    );
 
     tcb.tcb_configure(
-        sel4::init_thread::Slot::<sel4::cap_type::Endpoint>::from_index(fault_slot).cptr(),
+        sel4::CPtr::from_bits(FAULT_EP_CHILD_SLOT as sel4::Word),
         child_cnode,
         sel4::CNodeCapData::skip_high_bits(CSPACE_SIZE_BITS),
         child_space.vspace,
@@ -467,10 +476,6 @@ fn spawn_task<'a>(
         child_space.ipc_buffer_cap,
     )
     .expect("failed to configure child TCB");
-
-    // TCB_Configure derives the kernel fault endpoint into the TCB's internal
-    // fault-handler slot. Remove the temporary root-side sender cap immediately.
-    allocator.delete_slot::<sel4::cap_type::Endpoint>(fault_slot);
 
     let cnode_source_slot = child_cnode.bits() as usize;
     let vspace_source_slot = child_space.vspace.bits() as usize;
@@ -520,10 +525,11 @@ fn spawn_task<'a>(
         ipc_buffer_slot
     );
     sel4::debug_println!(
-        "CAPINV|id={}-fault-handler|type=Endpoint|object_slot={}|owner=bootstrap|recipient=kernel-TCB-{}|rights=send_only,badge={}|purpose=kernel-delivered task fault|state=retained_by_TCB",
+        "CAPINV|id={}-fault-handler|type=Endpoint|object_slot={}|owner=bootstrap|recipient=child-{}-slot-{}|rights=send_only,badge={}|purpose=kernel-delivered task fault|state=installed_in_child_cspace",
         role,
         fault_endpoint_source.bits(),
         role,
+        FAULT_EP_CHILD_SLOT,
         badge
     );
 

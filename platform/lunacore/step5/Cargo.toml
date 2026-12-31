@@ -1,0 +1,19 @@
+[package]
+name = "lunacore-step5"
+autobins = false
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+object = { version = "0.40.0", default-features = false, features = ["read_core", "elf"] }
+sel4 = { path = "../../../rust-sel4/crates/sel4" }
+sel4-root-task = { path = "../../../rust-sel4/crates/sel4-root-task" }
+
+[[bin]]
+name = "lunacore-step5-bootstrap"
+path = "src/main.rs"
+
+[workspace]
+members = ["child"]
+resolver = "3"

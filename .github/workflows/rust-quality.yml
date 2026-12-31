@@ -45,6 +45,9 @@ jobs:
       - name: Verify formatting
         run: cargo fmt --all -- --check
 
+      - name: Verify no_std UEFI verifier build
+        run: cargo check -p luna-boot-uefi --no-default-features
+
       - name: Clippy with warnings denied
         run: cargo clippy --workspace --all-targets -- -D warnings
 

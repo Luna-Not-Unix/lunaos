@@ -75,9 +75,7 @@ const MAX_RESOURCE_ID_LEN: usize = 256;
 const MAX_PUBLISHER_LEN: usize = 128;
 
 fn is_valid_text(value: &str, max_len: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max_len
-        && !value.bytes().any(|b| b.is_ascii_control())
+    !value.is_empty() && value.len() <= max_len && !value.bytes().any(|b| b.is_ascii_control())
 }
 
 fn is_valid_sha256_digest(digest: &str) -> bool {

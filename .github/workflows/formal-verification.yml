@@ -57,6 +57,9 @@ jobs:
           - label: boot
             package: luna-boot
             harness: ""
+          - label: updater
+            package: luna-updater
+            harness: ""
     steps:
       - name: Fetch source using SHA-256 Git object format
         env:

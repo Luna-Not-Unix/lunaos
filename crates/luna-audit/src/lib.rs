@@ -330,8 +330,15 @@ impl AuditLog {
         let fields = sanitize_fields(raw_fields)?;
         let seq = self.next_seq;
         let prev_hash = self.head_hash;
-        let entry_hash =
-            compute_entry_hash(seq, timestamp_ns, component, kind, severity, &fields, &prev_hash);
+        let entry_hash = compute_entry_hash(
+            seq,
+            timestamp_ns,
+            component,
+            kind,
+            severity,
+            &fields,
+            &prev_hash,
+        );
 
         if self.entries.len() == self.max_entries {
             let evicted = self.entries.remove(0);
