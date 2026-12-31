@@ -45,3 +45,18 @@ jobs:
 
       - name: Fuzz SSRF and egress filter
         run: cargo +nightly fuzz run fuzz_egress_filter -- -max_total_time=45 -max_len=4096
+
+      - name: Fuzz TUF multi-role verifier
+        run: cargo +nightly fuzz run fuzz_tuf_chain -- -max_total_time=45 -max_len=4096
+
+      - name: Fuzz tamper-evident audit chain
+        run: cargo +nightly fuzz run fuzz_audit_chain -- -max_total_time=45 -max_len=4096
+
+      - name: Fuzz package archive validator
+        run: cargo +nightly fuzz run fuzz_archive_validator -- -max_total_time=45 -max_len=4096
+
+      - name: Fuzz Step 5 system composition verifier
+        run: cargo +nightly fuzz run fuzz_composition_graph -- -max_total_time=45 -max_len=8192
+
+      - name: Fuzz signed boot manifest and PCR replay
+        run: cargo +nightly fuzz run fuzz_boot_manifest -- -max_total_time=45 -max_len=4096

@@ -255,6 +255,19 @@ def main() -> None:
             fail("default app policy must enforce zero swap (memory_swap_max_bytes = 0)")
         if not 1 <= resources.get("io_weight", 0) <= 10_000:
             fail("default app policy io_weight must be between 1 and 10000")
+
+    try:
+        comp_schema = json.loads(read_text("security/policies/system-composition.schema.json"))
+        step5_comp = json.loads(read_text("security/policies/step5-composition.json"))
+    except json.JSONDecodeError as exc:
+        fail(f"system composition schema/manifest is not valid JSON: {exc}")
+    if comp_schema.get("additionalProperties") is not False:
+        fail("system composition schema must disallow additionalProperties")
+    try:
+        from verify_composition import verify_composition
+        verify_composition(step5_comp)
+    except Exception as exc:
+        fail(f"Step 5 system composition failed verification: {exc}")
     permission_schema = manifest_schema.get("properties", {}).get("permissions", {})
     explicit_permissions = {
         "camera", "microphone", "screen_capture", "clipboard_read",

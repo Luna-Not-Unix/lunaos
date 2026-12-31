@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunaos.dev/schemas/system-composition-v1.json",
+  "title": "LunaCore / ORBIT Declarative System Composition",
+  "description": "Step 5 declarative task, IPC contract, hardware ownership, and capability-graph manifest validated by luna-comp and scripts/verify_composition.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "platform", "tasks", "ipc_contracts", "capabilities"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform_id", "total_ram_bytes", "kernel_reserved_bytes", "root_pool_max_bytes", "require_iommu_for_dma"],
+      "properties": {
+        "platform_id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" },
+        "total_ram_bytes": { "type": "integer", "minimum": 1 },
+        "kernel_reserved_bytes": { "type": "integer", "minimum": 1 },
+        "root_pool_max_bytes": { "type": "integer", "minimum": 1 },
+        "require_iommu_for_dma": { "type": "boolean" }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "role", "binary_sha256", "object_pool_bytes", "memory_max_bytes", "cspace_size_bits", "priority", "restart_policy"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" },
+          "role": {
+            "enum": [
+              "bootstrap",
+              "supervisor",
+              "driver",
+              "core_service",
+              "broker",
+              "policy_evaluator",
+              "user_interface",
+              "app",
+              "tell_module"
+            ]
+          },
+          "binary_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "object_pool_bytes": { "type": "integer", "minimum": 0 },
+          "memory_max_bytes": { "type": "integer", "minimum": 4096 },
+          "cspace_size_bits": { "type": "integer", "minimum": 1, "maximum": 20 },
+          "priority": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "restart_policy": {
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+              "mode": { "enum": ["never", "on_fault_bounded"] },
+              "max_restarts": { "type": "integer", "minimum": 1, "maximum": 100 }
+            }
+          },
+          "dma_capable": { "type": "boolean", "default": false },
+          "iommu_domain_id": { "type": ["integer", "null"], "minimum": 1 }
+        }
+      }
+    },
+    "ipc_contracts": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "version", "server", "max_request_bytes", "max_response_bytes", "max_extra_caps", "rate_limit_per_sec"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" },
+          "version": { "type": "integer", "minimum": 1 },
+          "server": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" },
+          "max_request_bytes": { "type": "integer", "minimum": 1, "maximum": 65536 },
+          "max_response_bytes": { "type": "integer", "minimum": 0, "maximum": 65536 },
+          "max_extra_caps": { "type": "integer", "minimum": 0, "maximum": 4 },
+          "rate_limit_per_sec": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "from", "to", "slot", "kind", "rights"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" },
+          "from": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" },
+          "to": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" },
+          "slot": { "type": "integer", "minimum": 0 },
+          "kind": {
+            "enum": [
+              "endpoint",
+              "notification",
+              "untyped",
+              "frame",
+              "device_mmio",
+              "irq_handler",
+              "c_node",
+              "v_space",
+              "asid_pool"
+            ]
+          },
+          "rights": {
+            "type": "array",
+            "items": { "enum": ["read", "write", "grant", "grant_reply"] }
+          },
+          "badge": { "type": ["integer", "null"], "minimum": 1 },
+          "contract_id": { "type": ["string", "null"] },
+          "mmio": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["base_paddr", "size_bytes"],
+            "properties": {
+              "base_paddr": { "type": "integer", "minimum": 0 },
+              "size_bytes": { "type": "integer", "minimum": 4096 }
+            }
+          },
+          "irq": { "type": ["integer", "null"], "minimum": 0 },
+          "revocable": { "type": "boolean", "default": true }
+        }
+      }
+    }
+  }
+}

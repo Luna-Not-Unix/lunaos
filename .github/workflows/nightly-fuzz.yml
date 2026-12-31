@@ -16,7 +16,7 @@ jobs:
   deep-fuzz:
     name: Extended libFuzzer campaigns
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 180
     steps:
       - name: Fetch source using SHA-256 Git object format
         env:
@@ -37,7 +37,7 @@ jobs:
         run: |
           set +e
           status=0
-          for target in fuzz_manifest_envelope fuzz_policy_compiler fuzz_portal_ipc fuzz_egress_filter; do
+          for target in fuzz_manifest_envelope fuzz_policy_compiler fuzz_portal_ipc fuzz_egress_filter fuzz_tuf_chain fuzz_audit_chain fuzz_archive_validator fuzz_composition_graph fuzz_boot_manifest; do
             cargo +nightly fuzz run "$target" -- -max_total_time=900 -max_len=16384 -artifact_prefix="artifacts/$target-" || status=1
           done
           exit "$status"

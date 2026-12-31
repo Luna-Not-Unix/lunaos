@@ -1,0 +1,283 @@
+{
+  "schema_version": 1,
+  "platform": {
+    "platform_id": "qemu-arm-virt",
+    "total_ram_bytes": 2147483648,
+    "kernel_reserved_bytes": 33554432,
+    "root_pool_max_bytes": 16777216,
+    "require_iommu_for_dma": true
+  },
+  "tasks": [
+    {
+      "name": "bootstrap",
+      "role": "bootstrap",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "object_pool_bytes": 16777216,
+      "memory_max_bytes": 4194304,
+      "cspace_size_bits": 12,
+      "priority": 255,
+      "restart_policy": { "mode": "never" },
+      "dma_capable": false,
+      "iommu_domain_id": null
+    },
+    {
+      "name": "orbit-supervisor",
+      "role": "supervisor",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+      "object_pool_bytes": 67108864,
+      "memory_max_bytes": 8388608,
+      "cspace_size_bits": 10,
+      "priority": 220,
+      "restart_policy": { "mode": "on_fault_bounded", "max_restarts": 3 },
+      "dma_capable": false,
+      "iommu_domain_id": null
+    },
+    {
+      "name": "policy-evaluator",
+      "role": "policy_evaluator",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+      "object_pool_bytes": 0,
+      "memory_max_bytes": 4194304,
+      "cspace_size_bits": 5,
+      "priority": 190,
+      "restart_policy": { "mode": "on_fault_bounded", "max_restarts": 3 },
+      "dma_capable": false,
+      "iommu_domain_id": null
+    },
+    {
+      "name": "audit-service",
+      "role": "core_service",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+      "object_pool_bytes": 65536,
+      "memory_max_bytes": 4194304,
+      "cspace_size_bits": 6,
+      "priority": 200,
+      "restart_policy": { "mode": "on_fault_bounded", "max_restarts": 5 },
+      "dma_capable": false,
+      "iommu_domain_id": null
+    },
+    {
+      "name": "uart-driver",
+      "role": "driver",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+      "object_pool_bytes": 0,
+      "memory_max_bytes": 2097152,
+      "cspace_size_bits": 5,
+      "priority": 210,
+      "restart_policy": { "mode": "on_fault_bounded", "max_restarts": 3 },
+      "dma_capable": false,
+      "iommu_domain_id": null
+    },
+    {
+      "name": "console-broker",
+      "role": "broker",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000006",
+      "object_pool_bytes": 65536,
+      "memory_max_bytes": 4194304,
+      "cspace_size_bits": 6,
+      "priority": 180,
+      "restart_policy": { "mode": "on_fault_bounded", "max_restarts": 3 },
+      "dma_capable": false,
+      "iommu_domain_id": null
+    },
+    {
+      "name": "tui-session",
+      "role": "user_interface",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+      "object_pool_bytes": 0,
+      "memory_max_bytes": 8388608,
+      "cspace_size_bits": 6,
+      "priority": 120,
+      "restart_policy": { "mode": "on_fault_bounded", "max_restarts": 3 },
+      "dma_capable": false,
+      "iommu_domain_id": null
+    },
+    {
+      "name": "example-app",
+      "role": "app",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000008",
+      "object_pool_bytes": 0,
+      "memory_max_bytes": 16777216,
+      "cspace_size_bits": 4,
+      "priority": 80,
+      "restart_policy": { "mode": "never" },
+      "dma_capable": false,
+      "iommu_domain_id": null
+    }
+  ],
+  "ipc_contracts": [
+    {
+      "id": "audit.v1",
+      "version": 1,
+      "server": "audit-service",
+      "max_request_bytes": 1024,
+      "max_response_bytes": 64,
+      "max_extra_caps": 0,
+      "rate_limit_per_sec": 500
+    },
+    {
+      "id": "policy.v1",
+      "version": 1,
+      "server": "policy-evaluator",
+      "max_request_bytes": 4096,
+      "max_response_bytes": 1024,
+      "max_extra_caps": 0,
+      "rate_limit_per_sec": 100
+    },
+    {
+      "id": "uart.v1",
+      "version": 1,
+      "server": "uart-driver",
+      "max_request_bytes": 1024,
+      "max_response_bytes": 1024,
+      "max_extra_caps": 0,
+      "rate_limit_per_sec": 1000
+    },
+    {
+      "id": "console.v1",
+      "version": 1,
+      "server": "console-broker",
+      "max_request_bytes": 2048,
+      "max_response_bytes": 2048,
+      "max_extra_caps": 0,
+      "rate_limit_per_sec": 240
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "uart-pl011-mmio",
+      "from": "bootstrap",
+      "to": "uart-driver",
+      "slot": 1,
+      "kind": "device_mmio",
+      "rights": ["read", "write"],
+      "mmio": { "base_paddr": 150994944, "size_bytes": 4096 },
+      "revocable": false
+    },
+    {
+      "id": "uart-pl011-irq",
+      "from": "bootstrap",
+      "to": "uart-driver",
+      "slot": 2,
+      "kind": "irq_handler",
+      "rights": ["read"],
+      "irq": 33,
+      "revocable": false
+    },
+    {
+      "id": "uart-ep-recv",
+      "from": "bootstrap",
+      "to": "uart-driver",
+      "slot": 3,
+      "kind": "endpoint",
+      "rights": ["read"],
+      "contract_id": "uart.v1",
+      "revocable": true
+    },
+    {
+      "id": "console-to-uart",
+      "from": "bootstrap",
+      "to": "console-broker",
+      "slot": 1,
+      "kind": "endpoint",
+      "rights": ["write"],
+      "badge": 257,
+      "contract_id": "uart.v1",
+      "revocable": true
+    },
+    {
+      "id": "console-ep-recv",
+      "from": "bootstrap",
+      "to": "console-broker",
+      "slot": 2,
+      "kind": "endpoint",
+      "rights": ["read"],
+      "contract_id": "console.v1",
+      "revocable": true
+    },
+    {
+      "id": "audit-ep-recv",
+      "from": "bootstrap",
+      "to": "audit-service",
+      "slot": 1,
+      "kind": "endpoint",
+      "rights": ["read"],
+      "contract_id": "audit.v1",
+      "revocable": true
+    },
+    {
+      "id": "policy-ep-recv",
+      "from": "bootstrap",
+      "to": "policy-evaluator",
+      "slot": 1,
+      "kind": "endpoint",
+      "rights": ["read"],
+      "contract_id": "policy.v1",
+      "revocable": true
+    },
+    {
+      "id": "supervisor-app-pool",
+      "from": "bootstrap",
+      "to": "orbit-supervisor",
+      "slot": 1,
+      "kind": "untyped",
+      "rights": ["write"],
+      "revocable": false
+    },
+    {
+      "id": "supervisor-to-policy",
+      "from": "bootstrap",
+      "to": "orbit-supervisor",
+      "slot": 2,
+      "kind": "endpoint",
+      "rights": ["write"],
+      "badge": 513,
+      "contract_id": "policy.v1",
+      "revocable": true
+    },
+    {
+      "id": "supervisor-to-audit",
+      "from": "bootstrap",
+      "to": "orbit-supervisor",
+      "slot": 3,
+      "kind": "endpoint",
+      "rights": ["write"],
+      "badge": 769,
+      "contract_id": "audit.v1",
+      "revocable": true
+    },
+    {
+      "id": "console-to-audit",
+      "from": "bootstrap",
+      "to": "console-broker",
+      "slot": 3,
+      "kind": "endpoint",
+      "rights": ["write"],
+      "badge": 770,
+      "contract_id": "audit.v1",
+      "revocable": true
+    },
+    {
+      "id": "tui-to-console",
+      "from": "bootstrap",
+      "to": "tui-session",
+      "slot": 1,
+      "kind": "endpoint",
+      "rights": ["write"],
+      "badge": 1025,
+      "contract_id": "console.v1",
+      "revocable": true
+    },
+    {
+      "id": "app-to-console",
+      "from": "orbit-supervisor",
+      "to": "example-app",
+      "slot": 1,
+      "kind": "endpoint",
+      "rights": ["write"],
+      "badge": 1026,
+      "contract_id": "console.v1",
+      "revocable": true
+    }
+  ]
+}

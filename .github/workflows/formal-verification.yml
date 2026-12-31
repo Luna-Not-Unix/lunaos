@@ -42,6 +42,21 @@ jobs:
           - label: launchd
             package: luna-launchd
             harness: ""
+          - label: tuf
+            package: luna-tuf
+            harness: ""
+          - label: audit
+            package: luna-audit
+            harness: ""
+          - label: pkg
+            package: luna-pkg
+            harness: ""
+          - label: comp
+            package: luna-comp
+            harness: ""
+          - label: boot
+            package: luna-boot
+            harness: ""
     steps:
       - name: Fetch source using SHA-256 Git object format
         env:

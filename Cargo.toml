@@ -6,6 +6,11 @@ members = [
     "crates/luna-egressd",
     "crates/luna-sys",
     "crates/luna-launchd",
+    "crates/luna-tuf",
+    "crates/luna-audit",
+    "crates/luna-pkg",
+    "crates/luna-comp",
+    "crates/luna-boot",
 ]
 
 [workspace.package]

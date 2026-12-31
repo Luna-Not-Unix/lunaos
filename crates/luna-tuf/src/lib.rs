@@ -584,6 +584,9 @@ pub fn verify_update_metadata(
     for target_path in targets.targets.keys() {
         validate_target_path(target_path)?;
     }
+    for meta_key in snapshot.meta.keys() {
+        validate_target_path(meta_key)?;
+    }
 
     Ok(VerifiedUpdateState {
         root: root.clone(),
@@ -646,6 +649,14 @@ pub fn resolve_delegated_target(
     visited.insert("targets".to_owned());
 
     for step in delegated_chain {
+        if step.role_name.is_empty()
+            || step.role_name.contains('/')
+            || step.role_name.contains('\\')
+            || step.role_name.contains("..")
+            || step.role_name.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(TufError::InvalidTargetPath);
+        }
         if !visited.insert(step.role_name.to_owned()) {
             return Err(TufError::DelegationCycle);
         }

@@ -15,6 +15,11 @@ luna-policyc = { path = "../crates/luna-policyc" }
 luna-portald = { path = "../crates/luna-portald" }
 luna-egressd = { path = "../crates/luna-egressd" }
 luna-launchd = { path = "../crates/luna-launchd" }
+luna-tuf = { path = "../crates/luna-tuf" }
+luna-audit = { path = "../crates/luna-audit" }
+luna-pkg = { path = "../crates/luna-pkg" }
+luna-comp = { path = "../crates/luna-comp" }
+luna-boot = { path = "../crates/luna-boot" }
 
 [[bin]]
 name = "fuzz_manifest_envelope"
@@ -40,6 +45,41 @@ bench = false
 [[bin]]
 name = "fuzz_egress_filter"
 path = "fuzz_targets/fuzz_egress_filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_tuf_chain"
+path = "fuzz_targets/fuzz_tuf_chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_audit_chain"
+path = "fuzz_targets/fuzz_audit_chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_archive_validator"
+path = "fuzz_targets/fuzz_archive_validator.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_composition_graph"
+path = "fuzz_targets/fuzz_composition_graph.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_boot_manifest"
+path = "fuzz_targets/fuzz_boot_manifest.rs"
 test = false
 doc = false
 bench = false
