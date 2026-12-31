@@ -208,12 +208,15 @@ pub fn validate_destination(
 
 pub fn audit_json(host: &str, port: u16, allowed: bool, reason: &str) -> String {
     fn escape(s: &str) -> String {
+        use std::fmt::Write as _;
         let mut out = String::with_capacity(s.len());
         for ch in s.chars() {
             match ch {
                 '"' => out.push_str("\\\""),
                 '\\' => out.push_str("\\\\"),
-                c if c.is_control() => out.push('?'),
+                c if c.is_control() => {
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
                 c => out.push(c),
             }
         }
@@ -262,10 +265,20 @@ mod tests {
             "64:ff9b::7f00:1",
             "2001:db8::1",
             "2002:7f00:1::1",
+            "3fff::1",
         ] {
             assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
         assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn audit_json_escapes_control_characters_unambiguously() {
+        let line = audit_json("evil\"host\n\x07", 443, false, "bad\\reason\r");
+        assert!(line.contains("\"evil\\\"host\\u000a\\u0007\""));
+        assert!(line.contains("\"bad\\\\reason\\u000d\""));
+        assert!(!line.contains('\n'));
+        assert!(!line.contains('\r'));
     }
 
     #[test]

@@ -14,6 +14,10 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const SECCOMP_SET_MODE_FILTER: libc::c_uint = 1;
 const SECCOMP_FILTER_FLAG_TSYNC: libc::c_uint = 1;
@@ -62,6 +66,10 @@ impl CgroupV2 {
         profile: &luna_policyc::CgroupProfile,
     ) -> io::Result<Self> {
         if name.is_empty()
+            || name.len() > 128
+            || name.starts_with('-')
+            || name == "."
+            || name == ".."
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -69,6 +77,12 @@ impl CgroupV2 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid cgroup name",
+            ));
+        }
+        if !fs::symlink_metadata(root)?.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cgroup root must be a real directory",
             ));
         }
         let controllers = fs::read_to_string(root.join("cgroup.controllers"))?;
@@ -237,6 +251,11 @@ pub fn drop_all_capabilities() -> io::Result<()> {
                 return Err(error);
             }
         }
+    }
+    // SAFETY: PR_SET_KEEPCAPS takes a scalar value and clears capability retention across UID transitions.
+    let keepcaps = unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 0, 0, 0, 0) };
+    if keepcaps == -1 {
+        return Err(last_errno());
     }
     // SAFETY: PR_CAP_AMBIENT_CLEAR_ALL uses scalar arguments and does not dereference pointers.
     let ambient = unsafe { libc::prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) };
@@ -733,6 +752,12 @@ fn cmsg_space_for_fd() -> usize {
 }
 
 pub fn send_fd(socket_fd: RawFd, sent_fd: RawFd) -> io::Result<()> {
+    if sent_fd < 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot send negative file descriptor",
+        ));
+    }
     let mut payload = [0_u8; 1];
     let mut iov = libc::iovec {
         iov_base: payload.as_mut_ptr() as *mut libc::c_void,
@@ -740,6 +765,7 @@ pub fn send_fd(socket_fd: RawFd, sent_fd: RawFd) -> io::Result<()> {
     };
     let mut control = ControlBuffer([0; 64]);
     let header_len = std::mem::size_of::<libc::cmsghdr>();
+    let data_offset = cmsg_align(header_len);
     let space = cmsg_space_for_fd();
     // SAFETY: the buffer is explicitly aligned and large enough for one cmsghdr and one RawFd.
     unsafe {
@@ -748,7 +774,7 @@ pub fn send_fd(socket_fd: RawFd, sent_fd: RawFd) -> io::Result<()> {
         (*header).cmsg_level = libc::SOL_SOCKET;
         (*header).cmsg_type = libc::SCM_RIGHTS;
         std::ptr::write(
-            control.0.as_mut_ptr().add(header_len) as *mut RawFd,
+            control.0.as_mut_ptr().add(data_offset) as *mut RawFd,
             sent_fd,
         );
     }
@@ -934,7 +960,11 @@ pub fn measure_fsverity_sha256(file: &File) -> io::Result<[u8; 32]> {
 }
 
 pub fn probe_kvm() -> io::Result<KvmInfo> {
-    let file = OpenOptions::new().read(true).write(true).open("/dev/kvm")?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open("/dev/kvm")?;
     // SAFETY: KVM_GET_API_VERSION has no pointer argument and writes no memory.
     let version = unsafe { libc::ioctl(file.as_raw_fd(), KVM_GET_API_VERSION) };
     if version == -1 {
@@ -966,28 +996,58 @@ pub fn apply_hardening(
 }
 
 pub fn read_version_file(path: &Path) -> io::Result<Option<u64>> {
-    let mut file = match OpenOptions::new()
+    let file = match OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "rollback counter must be a regular file",
+        ));
+    }
     let mut text = String::new();
-    file.read_to_string(&mut text)?;
+    file.take(65).read_to_string(&mut text)?;
+    if text.len() > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "rollback counter file is unexpectedly large",
+        ));
+    }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
+    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid rollback counter",
+        ));
+    }
     let value = trimmed
         .parse::<u64>()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid rollback counter"))?;
+    if value == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "rollback counter must be positive",
+        ));
+    }
     Ok(Some(value))
 }
 
 pub fn atomic_write_version(path: &Path, version: u64) -> io::Result<()> {
+    if version == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "rollback counter version must be positive",
+        ));
+    }
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1003,18 +1063,40 @@ pub fn atomic_write_version(path: &Path, version: u64) -> io::Result<()> {
                 "rollback counter filename must be valid UTF-8",
             )
         })?;
-    let temp = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(
+        ".{file_name}.{}.{nonce}.{seq}.tmp",
+        std::process::id()
+    ));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(&temp)?;
-    writeln!(file, "{version}")?;
-    file.sync_all()?;
+    let write_result = (|| -> io::Result<()> {
+        writeln!(file, "{version}")?;
+        file.sync_all()?;
+        Ok(())
+    })();
     drop(file);
-    fs::rename(&temp, path)?;
-    File::open(parent)?.sync_all()?;
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(parent)?
+        .sync_all()?;
     Ok(())
 }
 
@@ -1124,11 +1206,19 @@ mod tests {
     #[test]
     fn version_file_round_trip_uses_atomic_replace() {
         let dir = std::env::temp_dir().join(format!("luna-version-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("version");
         assert_eq!(read_version_file(&path).unwrap(), None);
+        assert!(atomic_write_version(&path, 0).is_err());
         atomic_write_version(&path, 7).unwrap();
         assert_eq!(read_version_file(&path).unwrap(), Some(7));
+        fs::write(&path, "+7\n").unwrap();
+        assert!(read_version_file(&path).is_err());
+        fs::write(&path, "0\n").unwrap();
+        assert!(read_version_file(&path).is_err());
+        fs::write(&path, "9".repeat(100)).unwrap();
+        assert!(read_version_file(&path).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1166,6 +1256,8 @@ mod tests {
 
         fs::write(dir.join("cgroup.controllers"), "cpu memory pids\n").unwrap();
         assert!(CgroupV2::create(&dir, "app-missing-io", &profile).is_err());
+        assert!(CgroupV2::create(&dir, "-invalid", &profile).is_err());
+        assert!(CgroupV2::create(&dir, &"a".repeat(129), &profile).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

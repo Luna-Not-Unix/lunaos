@@ -3,6 +3,15 @@
 set -Eeuo pipefail
 
 TITLE='LunaOS • EXPERIMENTAL INSTALLER'
+umask 077
+LOG=""
+cleanup() {
+    if [[ -n "${LOG:-}" ]]; then
+        rm -f -- "$LOG"
+    fi
+    unset PASSWORD PASSWORD_CONFIRM 2>/dev/null || true
+}
+trap cleanup EXIT
 
 command -v whiptail >/dev/null 2>&1 || { echo 'whiptail is required.' >&2; exit 1; }
 command -v lsblk >/dev/null 2>&1 || { echo 'lsblk is required.' >&2; exit 1; }
@@ -12,22 +21,51 @@ if ! whiptail --title "$TITLE" --yesno \
     exit 0
 fi
 
-mapfile -t DISKS < <(lsblk --nodeps --noheadings --paths --output NAME,SIZE,MODEL,TYPE | awk '$4 == "disk" { print $1 "|" $2 " " $3 }')
-((${#DISKS[@]} > 0)) || { whiptail --title "$TITLE" --msgbox 'No installable disks were detected.' 8 58; exit 1; }
-
 MENU=()
-for item in "${DISKS[@]}"; do
-    device=${item%%|*}
-    label=${item#*|}
+while read -r device size type ro model; do
+    [[ "$type" == "disk" && "$ro" == "0" ]] || continue
+    base=${device##*/}
+    case "$base" in
+        loop*|ram*|zram*|sr*|fd*) continue ;;
+    esac
+    label="$size"
+    if [[ -n "${model:-}" ]]; then
+        label="$size $model"
+    fi
     MENU+=("$device" "$label")
-done
+done < <(lsblk --nodeps --noheadings --paths --raw --output NAME,SIZE,TYPE,RO,MODEL)
+((${#MENU[@]} > 0)) || { whiptail --title "$TITLE" --msgbox 'No writable installable disks were detected.' 8 58; exit 1; }
+
 DEVICE=$(whiptail --title "$TITLE" --menu 'Choose the disk to install LunaOS on.' 18 76 8 "${MENU[@]}" 3>&1 1>&2 2>&3) || exit 0
 
 HOSTNAME=$(whiptail --title "$TITLE" --inputbox 'Choose a device name:' 9 64 'lunaos' 3>&1 1>&2 2>&3) || exit 0
+if [[ ! "$HOSTNAME" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+    whiptail --title "$TITLE" --msgbox 'Hostname must start with a lowercase letter or digit and use only lowercase letters, digits, and hyphens.' 9 64
+    exit 1
+fi
+
 USERNAME=$(whiptail --title "$TITLE" --inputbox 'Create your account username:' 9 64 'luna' 3>&1 1>&2 2>&3) || exit 0
+if [[ ! "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+    whiptail --title "$TITLE" --msgbox 'Username must be 1-32 lowercase letters, digits, underscores, or hyphens.' 9 64
+    exit 1
+fi
+
 PASSWORD=$(whiptail --title "$TITLE" --passwordbox 'Create a password (at least 8 characters):' 9 64 3>&1 1>&2 2>&3) || exit 0
 PASSWORD_CONFIRM=$(whiptail --title "$TITLE" --passwordbox 'Enter the password again:' 9 64 3>&1 1>&2 2>&3) || exit 0
 [[ "$PASSWORD" == "$PASSWORD_CONFIRM" ]] || { whiptail --title "$TITLE" --msgbox 'The passwords do not match.' 8 52; exit 1; }
+unset PASSWORD_CONFIRM
+if (( ${#PASSWORD} < 8 )); then
+    whiptail --title "$TITLE" --msgbox 'Password must be at least 8 characters.' 8 52
+    exit 1
+fi
+if [[ "$PASSWORD" == *:* || "$PASSWORD" == *[[:cntrl:]]* ]]; then
+    whiptail --title "$TITLE" --msgbox 'Password cannot contain colons or control characters.' 8 60
+    exit 1
+fi
+if [[ "$PASSWORD" == "$USERNAME" ]]; then
+    whiptail --title "$TITLE" --msgbox 'Password cannot match your username.' 8 52
+    exit 1
+fi
 
 if ! whiptail --title 'FINAL DISK CONFIRMATION' --yesno \
     "The entire disk $DEVICE will be erased and repartitioned.\n\nA Debian 13 base system will be installed. This operation cannot be undone.\n\nContinue?" 13 76; then
@@ -35,7 +73,9 @@ if ! whiptail --title 'FINAL DISK CONFIRMATION' --yesno \
 fi
 
 LOG=$(mktemp)
+chmod 600 "$LOG"
 export LUNAOS_DISK_ERASE_CONFIRM="$DEVICE"
+INSTALL_OK=0
 if printf '%s\n' "$PASSWORD" | sudo -n --preserve-env=LUNAOS_DISK_ERASE_CONFIRM \
     /usr/local/sbin/lunaos-install "$DEVICE" "$HOSTNAME" "$USERNAME" base 2>&1 \
     | tee "$LOG" \
@@ -46,11 +86,13 @@ if printf '%s\n' "$PASSWORD" | sudo -n --preserve-env=LUNAOS_DISK_ERASE_CONFIRM 
         fi
     done \
     | whiptail --title 'INSTALLING LUNAOS' --gauge 'Preparing the installation…' 10 76 0; then
+    INSTALL_OK=1
+fi
+unset PASSWORD
+if (( INSTALL_OK == 1 )); then
     whiptail --title 'INSTALLATION COMPLETE' --msgbox \
         "LunaOS preview has been installed on $DEVICE.\n\nRemove the USB installer and reboot. The installed system is an experimental Debian-based preview." 11 74
 else
     whiptail --title 'INSTALLATION FAILED' --textbox "$LOG" 22 78
-    rm -f "$LOG"
     exit 1
 fi
-rm -f "$LOG"

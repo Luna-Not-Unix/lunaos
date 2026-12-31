@@ -89,6 +89,8 @@ fn log_pool_accounting(phase: &str, allocations: usize, allocation_bytes: usize)
         SERVICE_POOL_BYTES,
         allocations,
         allocation_bytes,
-        SERVICE_POOL_BYTES - allocation_bytes
+        SERVICE_POOL_BYTES
+            .checked_sub(allocation_bytes)
+            .expect("service pool accounting underflow")
     );
 }

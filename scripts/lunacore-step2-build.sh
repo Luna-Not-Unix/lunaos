@@ -56,7 +56,19 @@ clone_at() {
   [[ "$actual" == "$revision" ]] || die "revision mismatch for $url: wanted $revision, got $actual"
 }
 
-rm -rf "$WORK"
+rm_guard_work() {
+  local target="$1"
+  [[ -n "$target" && "$target" != "/" && "$target" != "$HOME" && "$target" != "$ROOT" ]] \
+    || die "refusing unsafe workdir path: $target"
+  case "$target" in
+    /*) ;;
+    *) die "workdir must be an absolute path: $target" ;;
+  esac
+  rm -rf -- "$target"
+}
+
+umask 077
+rm_guard_work "$WORK"
 mkdir -p "$SOURCES" "$WORK/artifacts"
 
 log "Fetching exact source revisions"

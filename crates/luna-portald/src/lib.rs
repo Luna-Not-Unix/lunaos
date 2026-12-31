@@ -70,6 +70,24 @@ pub struct CapabilityGrant {
     state: GrantState,
 }
 
+const MAX_APP_ID_LEN: usize = 96;
+const MAX_RESOURCE_ID_LEN: usize = 256;
+const MAX_PUBLISHER_LEN: usize = 128;
+
+fn is_valid_text(value: &str, max_len: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_len
+        && !value.bytes().any(|b| b.is_ascii_control())
+}
+
+fn is_valid_sha256_digest(digest: &str) -> bool {
+    digest.len() == 71
+        && digest.starts_with("sha256:")
+        && digest.as_bytes()[7..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+
 impl CapabilityGrant {
     pub fn issue(
         token: [u8; 32],
@@ -79,10 +97,13 @@ impl CapabilityGrant {
         issued_at: u64,
         expires_at: u64,
     ) -> Result<Self, PortalError> {
-        if peer.app_id.is_empty()
-            || resource_id.is_empty()
+        if token == [0_u8; 32]
+            || peer.instance_id == [0_u8; 16]
+            || !is_valid_text(&peer.app_id, MAX_APP_ID_LEN)
+            || !is_valid_text(resource_id, MAX_RESOURCE_ID_LEN)
             || expires_at <= issued_at
             || peer.peer_pid == 0
+            || peer.peer_start_time == 0
         {
             return Err(PortalError::InvalidGrant);
         }
@@ -193,7 +214,10 @@ pub struct TrustedPrompt {
 
 impl TrustedPrompt {
     pub fn new(app: VerifiedAppIdentity, resource: ResourceKind) -> Result<Self, PortalError> {
-        if app.app_id.is_empty() || app.publisher.is_empty() || app.package_digest.is_empty() {
+        if !is_valid_text(&app.app_id, MAX_APP_ID_LEN)
+            || !is_valid_text(&app.publisher, MAX_PUBLISHER_LEN)
+            || !is_valid_sha256_digest(&app.package_digest)
+        {
             return Err(PortalError::InvalidIdentity);
         }
         Ok(Self {
@@ -397,6 +421,54 @@ mod tests {
         assert_eq!(
             parse_bounded_frame(&[0, 0, 0, 2, b'a']),
             Err(PortalError::InvalidFrame)
+        );
+    }
+
+    #[test]
+    fn rejects_zero_tokens_instances_and_control_chars() {
+        let p = peer("org.lunaos.editor", 1, 123);
+        assert_eq!(
+            CapabilityGrant::issue([0; 32], &p, "file:abc", GrantScope::Once, 1, 100),
+            Err(PortalError::InvalidGrant)
+        );
+        let zero_instance = peer("org.lunaos.editor", 0, 123);
+        assert_eq!(
+            CapabilityGrant::issue(
+                [7; 32],
+                &zero_instance,
+                "file:abc",
+                GrantScope::Once,
+                1,
+                100
+            ),
+            Err(PortalError::InvalidGrant)
+        );
+        let bad_app = peer("org.lunaos.\neditor", 1, 123);
+        assert_eq!(
+            CapabilityGrant::issue([7; 32], &bad_app, "file:abc", GrantScope::Once, 1, 100),
+            Err(PortalError::InvalidGrant)
+        );
+        assert_eq!(
+            TrustedPrompt::new(
+                VerifiedAppIdentity {
+                    app_id: "org.lunaos.editor".into(),
+                    publisher: "LunaOS".into(),
+                    package_digest: "not-a-digest".into(),
+                },
+                ResourceKind::Camera,
+            ),
+            Err(PortalError::InvalidIdentity)
+        );
+        assert!(
+            TrustedPrompt::new(
+                VerifiedAppIdentity {
+                    app_id: "org.lunaos.editor".into(),
+                    publisher: "LunaOS".into(),
+                    package_digest: format!("sha256:{}", "a".repeat(64)),
+                },
+                ResourceKind::Camera,
+            )
+            .is_ok()
         );
     }
 

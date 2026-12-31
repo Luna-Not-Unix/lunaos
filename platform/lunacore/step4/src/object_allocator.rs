@@ -106,8 +106,12 @@ impl ObjectAllocator {
             self.allocated_objects < MAX_OBJECTS,
             "bootstrap object-count budget exceeded"
         );
+        let next_allocated_bytes = self
+            .allocated_bytes
+            .checked_add(object_bytes)
+            .expect("bootstrap object-byte accounting overflow");
         assert!(
-            self.allocated_bytes + object_bytes <= POOL_BYTES,
+            next_allocated_bytes <= POOL_BYTES,
             "bootstrap object-byte budget exceeded"
         );
 
@@ -122,7 +126,7 @@ impl ObjectAllocator {
             .expect("bounded bootstrap-pool retype failed");
 
         self.allocated_objects += 1;
-        self.allocated_bytes += object_bytes;
+        self.allocated_bytes = next_allocated_bytes;
         sel4::init_thread::Slot::from_index(slot_index).cap()
     }
 

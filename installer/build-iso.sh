@@ -16,6 +16,8 @@ trap cleanup EXIT
 command -v lb >/dev/null 2>&1 || { echo 'live-build is required.' >&2; exit 1; }
 
 cd "$WORK_DIR"
+chmod 700 "$WORK_DIR"
+umask 022
 lb config \
     --mode debian \
     --distribution trixie \
@@ -25,17 +27,19 @@ lb config \
     --archive-areas 'main contrib non-free-firmware' \
     --apt-recommends false \
     --debian-installer none \
-    --security false \
+    --security true \
     --linux-packages none \
     --initsystem systemd \
     --iso-application 'LunaOS Experimental Installer' \
     --iso-publisher 'LunaOS Project' \
     --iso-volume 'LUNAOS_TUI_01' \
-    --bootappend-live 'boot=live components username=luna hostname=lunaos quiet'
+    --bootappend-live 'boot=live components username=luna hostname=lunaos quiet init_on_alloc=1 init_on_free=1 slab_nomerge page_alloc.shuffle=1 pti=on vsyscall=none debugfs=off'
 
 mkdir -p config/package-lists \
     config/includes.chroot/usr/local/bin \
     config/includes.chroot/usr/local/sbin \
+    config/includes.chroot/usr/share/lunaos/security \
+    config/includes.chroot/etc/sysctl.d \
     config/includes.chroot/etc/skel \
     config/includes.chroot/etc/systemd/system/getty@tty1.service.d \
     config/includes.chroot/etc/sudoers.d
@@ -64,6 +68,8 @@ linux-image-amd64
 PACKAGES
 install -m 0755 "$INSTALLER/bin/lunaos-installer" config/includes.chroot/usr/local/bin/lunaos-installer
 install -m 0755 "$INSTALLER/lib/lunaos-install" config/includes.chroot/usr/local/sbin/lunaos-install
+install -m 0644 "$ROOT/security/sysctl/99-lunaos-hardening.conf" config/includes.chroot/etc/sysctl.d/99-lunaos-hardening.conf
+install -m 0644 "$ROOT/security/sysctl/99-lunaos-hardening.conf" config/includes.chroot/usr/share/lunaos/security/99-lunaos-hardening.conf
 cat > config/includes.chroot/etc/skel/.bash_profile <<'PROFILE'
 if [ "$(tty 2>/dev/null || true)" = /dev/tty1 ] && [ -z "${LUNAOS_TUI_STARTED:-}" ]; then
     export LUNAOS_TUI_STARTED=1
@@ -76,6 +82,8 @@ ExecStart=
 ExecStart=-/sbin/agetty --autologin luna --noclear %I $TERM
 GETTY
 cat > config/includes.chroot/etc/sudoers.d/lunaos-installer <<'SUDOERS'
+Defaults:luna env_reset
+Defaults:luna secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Defaults:luna env_keep += "LUNAOS_DISK_ERASE_CONFIRM"
 luna ALL=(root) NOPASSWD: /usr/local/sbin/lunaos-install
 SUDOERS
@@ -84,8 +92,11 @@ chmod 0440 config/includes.chroot/etc/sudoers.d/lunaos-installer
 lb build
 ISO=$(find "$WORK_DIR" -maxdepth 1 -type f \
     \( -name '*.hybrid.iso' -o -name 'live-image-amd64.iso' \) | head -n 1)
-[[ -n "$ISO" && -s "$ISO" ]] || { echo 'live-build did not produce an ISO.' >&2; exit 1; }
+[[ -n "$ISO" && -f "$ISO" && ! -L "$ISO" && -s "$ISO" ]] || { echo 'live-build did not produce an ISO.' >&2; exit 1; }
 mkdir -p "$OUT_DIR"
-cp "$ISO" "$OUT_DIR/lunaos-installer-amd64.iso"
-sha256sum "$OUT_DIR/lunaos-installer-amd64.iso" > "$OUT_DIR/lunaos-installer-amd64.iso.sha256"
+cp -- "$ISO" "$OUT_DIR/lunaos-installer-amd64.iso"
+(
+    cd "$OUT_DIR"
+    sha256sum lunaos-installer-amd64.iso > lunaos-installer-amd64.iso.sha256
+)
 echo "Created: $OUT_DIR/lunaos-installer-amd64.iso"

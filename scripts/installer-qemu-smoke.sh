@@ -11,10 +11,12 @@ command -v socat >/dev/null
 command -v python3 >/dev/null
 
 WORK=$(mktemp -d)
+chmod 700 "$WORK"
 MON="$WORK/monitor.sock"
 DISK="$WORK/test-disk.img"
 RAW="$WORK/installer.ppm"
 LOG="$WORK/qemu.log"
+SERIAL_LOG="$WORK/serial.log"
 DIAG_LOG="$SCREENSHOT.qemu.log"
 QEMU_PID=""
 cleanup() {
@@ -23,6 +25,10 @@ cleanup() {
         cp "$LOG" "$DIAG_LOG" 2>/dev/null || true
         echo "QEMU diagnostics saved to: $DIAG_LOG" >&2
         cat "$LOG" >&2
+    fi
+    if [[ $status -ne 0 && -s "$SERIAL_LOG" ]]; then
+        cp "$SERIAL_LOG" "$SCREENSHOT.serial.log" 2>/dev/null || true
+        tail -n 80 "$SERIAL_LOG" >&2 || true
     fi
     if [[ -n "$QEMU_PID" ]]; then
         kill "$QEMU_PID" 2>/dev/null || true
@@ -70,7 +76,7 @@ qemu-system-x86_64 \
     -cdrom "$ISO" -boot order=d \
     -display vnc=127.0.0.1:2 \
     -monitor "unix:$MON,server,nowait" \
-    -serial none \
+    -serial "file:$SERIAL_LOG" \
     -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
     -no-reboot -no-shutdown >"$LOG" 2>&1 &
 QEMU_PID=$!
@@ -103,6 +109,7 @@ if ! kill -0 "$QEMU_PID" 2>/dev/null; then
 fi
 [[ -S "$MON" ]] || { echo 'QEMU monitor socket disappeared during boot.' >&2; exit 1; }
 
+[[ "$RAW" != *[[:space:]]* ]] || { echo "Refusing screendump path with whitespace: $RAW" >&2; exit 1; }
 printf 'screendump %s\n' "$RAW" |
     timeout 15s socat -T10 - "UNIX-CONNECT:$MON" >/dev/null
 [[ -s "$RAW" ]] || { echo 'QEMU did not produce a framebuffer screenshot.' >&2; exit 1; }

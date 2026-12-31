@@ -105,6 +105,7 @@ pub enum SyscallReason {
     HardBanned,
     WxMemoryMapping,
     ForbiddenCloneFlags,
+    InvalidArgumentBits,
     NotAllowlisted,
 }
 
@@ -150,6 +151,13 @@ pub fn explain_syscall(program: &SeccompProgram, data: SeccompData) -> SyscallEx
         };
     }
     let calls = arch.syscall_numbers();
+    if (data.nr == calls.mmap || data.nr == calls.mprotect) && (data.args[2] >> 32) != 0 {
+        return SyscallExplanation {
+            allowed: false,
+            reason: SyscallReason::InvalidArgumentBits,
+            summary: "upper 32 bits of memory-protection flags must be zero",
+        };
+    }
     if (data.nr == calls.mmap || data.nr == calls.mprotect)
         && (data.args[2] as u32) & PROT_WRITE_EXEC == PROT_WRITE_EXEC
     {
@@ -157,6 +165,13 @@ pub fn explain_syscall(program: &SeccompProgram, data: SeccompData) -> SyscallEx
             allowed: false,
             reason: SyscallReason::WxMemoryMapping,
             summary: "simultaneous writable and executable memory mappings (W^X) are denied",
+        };
+    }
+    if data.nr == calls.clone && (data.args[0] >> 32) != 0 {
+        return SyscallExplanation {
+            allowed: false,
+            reason: SyscallReason::InvalidArgumentBits,
+            summary: "upper 32 bits of clone flags must be zero",
         };
     }
     if data.nr == calls.clone && (data.args[0] as u32) & CLONE_FORBIDDEN_FLAGS != 0 {
@@ -320,6 +335,28 @@ mod tests {
         );
         assert!(!wx.allowed);
         assert_eq!(wx.reason, SyscallReason::WxMemoryMapping);
+
+        let hi_prot = explain_syscall(
+            &program,
+            SeccompData {
+                arch: Arch::X86_64.audit_arch(),
+                nr: calls.mprotect,
+                args: [0, 0, (1_u64 << 32) | 1, 0, 0, 0],
+            },
+        );
+        assert!(!hi_prot.allowed);
+        assert_eq!(hi_prot.reason, SyscallReason::InvalidArgumentBits);
+
+        let hi_clone = explain_syscall(
+            &program,
+            SeccompData {
+                arch: Arch::X86_64.audit_arch(),
+                nr: calls.clone,
+                args: [1_u64 << 32, 0, 0, 0, 0, 0],
+            },
+        );
+        assert!(!hi_clone.allowed);
+        assert_eq!(hi_clone.reason, SyscallReason::InvalidArgumentBits);
 
         let x32 = explain_syscall(
             &program,

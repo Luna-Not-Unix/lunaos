@@ -93,13 +93,25 @@ def main() -> None:
         "CONFIG_RANDOMIZE_BASE": "y",
         "CONFIG_INIT_ON_ALLOC_DEFAULT_ON": "y",
         "CONFIG_INIT_ON_FREE_DEFAULT_ON": "y",
+        "CONFIG_SLAB_FREELIST_RANDOM": "y",
+        "CONFIG_SLAB_FREELIST_HARDENED": "y",
+        "CONFIG_SLAB_MERGE_DEFAULT": "n",
+        "CONFIG_SHUFFLE_PAGE_ALLOCATOR": "y",
+        "CONFIG_SECURITY_DMESG_RESTRICT": "y",
+        "CONFIG_COMPAT_BRK": "n",
+        "CONFIG_LEGACY_TIOCSTI": "n",
         "CONFIG_BPF_UNPRIV_DEFAULT_OFF": "y",
         "CONFIG_MODULE_SIG": "y",
         "CONFIG_MODULE_SIG_FORCE": "y",
         "CONFIG_MODULE_SIG_ALL": "y",
         "CONFIG_DEBUG_FS": "n",
         "CONFIG_PROC_KCORE": "n",
+        "CONFIG_PROC_VMCORE": "n",
+        "CONFIG_DEVMEM": "n",
+        "CONFIG_DEVKMEM": "n",
+        "CONFIG_IO_URING": "n",
         "CONFIG_KEXEC": "n",
+        "CONFIG_KEXEC_FILE": "n",
     }
     for key, expected in required_kernel.items():
         actual = kconfig.get(key)
@@ -110,6 +122,50 @@ def main() -> None:
     if kconfig.get("CONFIG_LSM", "").strip('"') != expected_lsm:
         fail("CONFIG_LSM does not match the reviewed LunaOS LSM order")
 
+    drivers_kconfig = parse_kconfig(read_text("security/kernel/lunaos-drivers.config"))
+    conflicts = [
+        key for key, value in drivers_kconfig.items()
+        if key in kconfig and kconfig[key] != value
+    ]
+    if conflicts:
+        fail(f"driver Kconfig conflicts with security Kconfig: {', '.join(sorted(conflicts))}")
+
+    cmdline_lines = [
+        line.strip()
+        for line in read_text("security/boot/kernel-command-line.txt").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if len(cmdline_lines) != 1:
+        fail("kernel command line reference must contain exactly one active parameter line")
+    cmdline_tokens = set(cmdline_lines[0].split())
+    required_cmdline = {
+        f"lsm={expected_lsm}",
+        "security=selinux",
+        "lockdown=confidentiality",
+        "init_on_alloc=1",
+        "init_on_free=1",
+        "slab_nomerge",
+        "page_alloc.shuffle=1",
+        "pti=on",
+        "vsyscall=none",
+        "debugfs=off",
+        "oops=panic",
+    }
+    missing_cmdline = sorted(required_cmdline - cmdline_tokens)
+    if missing_cmdline:
+        fail(f"kernel command line missing required hardening tokens: {', '.join(missing_cmdline)}")
+    forbidden_cmdline = {
+        "selinux=0",
+        "enforcing=0",
+        "lockdown=none",
+        "mitigations=off",
+        "pti=off",
+        "init=/bin/sh",
+    }
+    present_forbidden = sorted(forbidden_cmdline & cmdline_tokens)
+    if present_forbidden:
+        fail(f"kernel command line contains forbidden tokens: {', '.join(present_forbidden)}")
+
     sysctls = parse_sysctl(read_text("security/sysctl/99-lunaos-hardening.conf"))
     required_sysctls = {
         "kernel.kptr_restrict": "2",
@@ -118,12 +174,35 @@ def main() -> None:
         "kernel.yama.ptrace_scope": "2",
         "kernel.unprivileged_bpf_disabled": "1",
         "kernel.kexec_load_disabled": "1",
+        "kernel.randomize_va_space": "2",
+        "kernel.sysrq": "0",
+        "kernel.panic_on_oops": "1",
+        "vm.unprivileged_userfaultfd": "0",
+        "dev.tty.ldisc_autoload": "0",
         "fs.suid_dumpable": "0",
         "fs.protected_hardlinks": "1",
         "fs.protected_symlinks": "1",
         "fs.protected_fifos": "2",
         "fs.protected_regular": "2",
         "net.core.bpf_jit_harden": "2",
+        "net.ipv4.conf.all.rp_filter": "1",
+        "net.ipv4.conf.default.rp_filter": "1",
+        "net.ipv4.conf.all.accept_redirects": "0",
+        "net.ipv4.conf.default.accept_redirects": "0",
+        "net.ipv4.conf.all.send_redirects": "0",
+        "net.ipv4.conf.default.send_redirects": "0",
+        "net.ipv4.conf.all.accept_source_route": "0",
+        "net.ipv4.conf.default.accept_source_route": "0",
+        "net.ipv4.conf.all.log_martians": "1",
+        "net.ipv4.icmp_echo_ignore_broadcasts": "1",
+        "net.ipv4.icmp_ignore_bogus_error_responses": "1",
+        "net.ipv4.tcp_syncookies": "1",
+        "net.ipv6.conf.all.accept_redirects": "0",
+        "net.ipv6.conf.default.accept_redirects": "0",
+        "net.ipv6.conf.all.accept_source_route": "0",
+        "net.ipv6.conf.default.accept_source_route": "0",
+        "net.ipv6.conf.all.use_tempaddr": "2",
+        "net.ipv6.conf.default.use_tempaddr": "2",
     }
     for key, expected in required_sysctls.items():
         actual = sysctls.get(key)
@@ -139,6 +218,43 @@ def main() -> None:
         manifest_schema = json.loads(read_text("security/policies/app-manifest.schema.json"))
     except json.JSONDecodeError as exc:
         fail(f"application manifest schema is not valid JSON: {exc}")
+    try:
+        envelope_schema = json.loads(read_text("security/policies/signed-envelope.schema.json"))
+    except json.JSONDecodeError as exc:
+        fail(f"signed envelope schema is not valid JSON: {exc}")
+    if envelope_schema.get("additionalProperties") is not False:
+        fail("signed envelope schema must disallow additionalProperties")
+    for req_field in ("metadata_version", "expires_at", "fsverity_digest", "manifest"):
+        if req_field not in envelope_schema.get("required", []):
+            fail(f"signed envelope schema missing required field {req_field}")
+    app_id_schema = manifest_schema.get("properties", {}).get("app_id", {})
+    if app_id_schema.get("maxLength") != 96 or app_id_schema.get("minLength") != 3:
+        fail("application manifest schema app_id length bounds must match policyc/launchd (3..=96)")
+    swap_schema = (
+        manifest_schema.get("properties", {})
+        .get("resources", {})
+        .get("properties", {})
+        .get("memory_swap_max_bytes", {})
+    )
+    if swap_schema.get("const") != 0:
+        fail("application manifest schema must enforce memory_swap_max_bytes const 0")
+    file_access_enum = (
+        manifest_schema.get("properties", {})
+        .get("permissions", {})
+        .get("properties", {})
+        .get("files", {})
+        .get("items", {})
+        .get("properties", {})
+        .get("access", {})
+        .get("enum", [])
+    )
+    if "write" in file_access_enum:
+        fail("application manifest schema must not allow write-only file grants until modeled")
+    if resources := policy.get("resources", {}):
+        if resources.get("memory_swap_max_bytes", -1) != 0:
+            fail("default app policy must enforce zero swap (memory_swap_max_bytes = 0)")
+        if not 1 <= resources.get("io_weight", 0) <= 10_000:
+            fail("default app policy io_weight must be between 1 and 10000")
     permission_schema = manifest_schema.get("properties", {}).get("permissions", {})
     explicit_permissions = {
         "camera", "microphone", "screen_capture", "clipboard_read",

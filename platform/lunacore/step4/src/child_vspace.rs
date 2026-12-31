@@ -34,10 +34,18 @@ pub(crate) fn create_child_vspace<'a>(
         .expect("failed to assign an ASID to child VSpace");
 
     let image_footprint = footprint(image);
+    let ipc_buffer_addr = image_footprint.end;
+    let total_end = ipc_buffer_addr
+        .checked_add(GRANULE_SIZE)
+        .expect("child VSpace footprint overflows address space");
+    assert!(
+        total_end <= CANARY_VADDR || image_footprint.start >= CANARY_VADDR + GRANULE_SIZE,
+        "child image or IPC buffer overlaps service canary page"
+    );
     map_intermediate_translation_tables(
         allocator,
         child_vspace,
-        image_footprint.start..(image_footprint.end + GRANULE_SIZE),
+        image_footprint.start..total_end,
         1,
         role,
     );
@@ -51,7 +59,6 @@ pub(crate) fn create_child_vspace<'a>(
         role,
     );
 
-    let ipc_buffer_addr = image_footprint.end;
     let ipc_buffer_cap = allocator.allocate_fixed_sized::<sel4::cap_type::Granule>();
     ipc_buffer_cap
         .frame_map(
@@ -67,7 +74,7 @@ pub(crate) fn create_child_vspace<'a>(
         vspace: child_vspace,
         ipc_buffer_addr,
         ipc_buffer_cap,
-        mapped_footprint: image_footprint.start..(image_footprint.end + GRANULE_SIZE),
+        mapped_footprint: image_footprint.start..total_end,
     }
 }
 
@@ -83,7 +90,9 @@ pub(crate) fn map_service_canary(
         (1..sel4::vspace_levels::NUM_LEVELS).find(|level| {
             let span_bytes = 1usize << sel4::vspace_levels::span_bits(*level);
             let table_start = round_down(CANARY_VADDR, span_bytes);
-            let table_end = table_start + span_bytes;
+            let table_end = table_start
+                .checked_add(span_bytes)
+                .expect("translation-table span overflow");
             table_end <= mapped_footprint.start || table_start >= mapped_footprint.end
         });
     if let Some(first_level) = first_unmapped_level {
@@ -125,11 +134,17 @@ fn footprint<'a>(image: &'a impl Object<'a>) -> Range<usize> {
         .unwrap();
     let max: usize = image
         .segments()
-        .map(|segment| segment.address() + segment.size())
+        .map(|segment| {
+            segment
+                .address()
+                .checked_add(segment.size())
+                .expect("ELF segment end address overflow")
+        })
         .max()
         .unwrap()
         .try_into()
         .unwrap();
+    assert!(min < max, "child ELF contains empty loadable range");
     coarsen_footprint(&(min..max), GRANULE_SIZE)
 }
 
@@ -214,15 +229,25 @@ fn map_image<'a>(
     for segment in image.segments() {
         let segment_addr: usize = segment.address().try_into().unwrap();
         let segment_size: usize = segment.size().try_into().unwrap();
-        let segment_footprint =
-            coarsen_footprint(&(segment_addr..(segment_addr + segment_size)), GRANULE_SIZE);
+        let segment_end = segment_addr
+            .checked_add(segment_size)
+            .expect("ELF segment size overflow");
+        let segment_footprint = coarsen_footprint(&(segment_addr..segment_end), GRANULE_SIZE);
+        assert!(
+            segment_footprint.start >= footprint.start && segment_footprint.end <= footprint.end,
+            "ELF segment falls outside computed VSpace footprint"
+        );
         let segment_page_count = segment_footprint.len() / GRANULE_SIZE;
 
         let segment_data = segment.data().expect("ELF segment has no data slice");
-        let data_footprint = coarsen_footprint(
-            &(segment_addr..(segment_addr + segment_data.len())),
-            GRANULE_SIZE,
+        assert!(
+            segment_data.len() <= segment_size,
+            "ELF segment file data exceeds memory size"
         );
+        let data_end = segment_addr
+            .checked_add(segment_data.len())
+            .expect("ELF segment data end overflow");
+        let data_footprint = coarsen_footprint(&(segment_addr..data_end), GRANULE_SIZE);
         let data_page_count = data_footprint.len() / GRANULE_SIZE;
         let page_offset = (segment_footprint.start - footprint.start) / GRANULE_SIZE;
 
@@ -231,6 +256,10 @@ fn map_image<'a>(
         {
             match segment.flags() {
                 SegmentFlags::Elf { p_flags, .. } => {
+                    assert!(
+                        !(p_flags.contains(PF_W) && p_flags.contains(PF_X)),
+                        "W^X violation in ELF segment flags"
+                    );
                     if p_flags.contains(PF_R) {
                         *rights = rights.read(true);
                     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 : "${ROOT:?Step 2 harness must export ROOT}"
 : "${WORK:?Step 2 harness must export WORK}"
@@ -10,6 +10,21 @@ set -euo pipefail
 : "${SEL4_PREFIX:?Step 2 harness must export SEL4_PREFIX}"
 : "${QEMU_BIN:?Step 2 harness must export QEMU_BIN}"
 : "${RUST_TOOLCHAIN:?Step 2 harness must export RUST_TOOLCHAIN}"
+
+LOCK="$ROOT/platform/lunacore/step2.lock.json"
+[[ -f "$LOCK" ]] || { echo "Missing Step 2 lock file: $LOCK" >&2; exit 1; }
+lock_value() {
+  python3 - "$LOCK" "$1" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    value = json.load(stream)
+for component in sys.argv[2].split("."):
+    value = value[component]
+print(value)
+PY
+}
 
 STEP4_SOURCE="$ROOT/platform/lunacore/step4"
 # The separate workspace is beside the pinned Orbit/L4 tree so its relative
@@ -25,14 +40,20 @@ grep -Fq 'LUNACORE_READY' "$STEP2_LOG" || {
   exit 1
 }
 
-rm -rf "$STEP4_WORK"
+[[ -n "$STEP4_WORK" && "$STEP4_WORK" != "/" && "$STEP4_WORK" != "$ROOT" ]] || {
+  echo "Refusing unsafe STEP4_WORK path: $STEP4_WORK" >&2
+  exit 1
+}
+rm -rf -- "$STEP4_WORK"
 mkdir -p "$STEP4_WORK/.cargo"
 cp -a "$STEP4_SOURCE/." "$STEP4_WORK/"
 cp "$ORBIT_ROOT/L4/toolchain/cargo-config.toml" "$STEP4_WORK/.cargo/config.toml"
 cmp "$STEP4_WORK/Cargo.lock" "$RUST_SEL4_ROOT/Cargo.lock"
 
-test "$(git -C "$ORBIT_ROOT" rev-parse HEAD)" = "4c3453b2d3cec2699a04d53c904a9d8439de9557bf462ba65004b0439987a3c9"
-test "$(git -C "$RUST_SEL4_ROOT" rev-parse HEAD)" = "f631577eb7def6fe6fb57fcaf7b8fd61bf144fcc"
+EXPECTED_ORBIT_REV="$(lock_value orbit.revision)"
+EXPECTED_RUST_SEL4_REV="$(lock_value rust_sel4.revision)"
+test "$(git -C "$ORBIT_ROOT" rev-parse HEAD)" = "$EXPECTED_ORBIT_REV"
+test "$(git -C "$RUST_SEL4_ROOT" rev-parse HEAD)" = "$EXPECTED_RUST_SEL4_REV"
 
 export CARGO_TARGET_DIR="$STEP4_TARGET"
 export RUST_TARGET_PATH="$ORBIT_ROOT/L4/toolchain/targets"
@@ -131,6 +152,7 @@ first_root="$(sha256sum "$STEP4_ARTIFACTS/first-build/lunacore-bootstrap.elf" | 
 second_root="$(sha256sum "$ROOT_ELF" | awk '{print $1}')"
 test "$first_root" = "$second_root"
 printf 'lunacore-bootstrap %s\n' "$second_root" >> "$STEP4_ARTIFACTS/binary-hashes.txt"
+test -s "$STEP4_ARTIFACTS/binary-hashes.txt"
 cp "$ROOT_ELF" "$STEP4_ARTIFACTS/lunacore-bootstrap.elf"
 
 LOADER="$RUST_SEL4_TARGET/aarch64-unknown-none/release/sel4-kernel-loader"

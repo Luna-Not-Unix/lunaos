@@ -9,16 +9,35 @@ die() { log "ERROR: $*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "Run this installer through sudo."
 [[ $# -eq 4 ]] || die "Usage: lunaos-install DEVICE HOSTNAME USERNAME base|desktop"
+umask 022
 DISK=$1
 HOSTNAME=$2
 USERNAME=$3
 FLAVOR=$4
 
+[[ ! -L "$DISK" ]] || die "Target device must not be a symlink: $DISK"
+DISK_REAL=$(readlink -f -- "$DISK")
+[[ "$DISK_REAL" == "$DISK" ]] || die "Target device path must be canonical: $DISK"
 [[ -b "$DISK" ]] || die "Target is not a block device: $DISK"
 DISK_NAME=${DISK##*/}
+case "$DISK_NAME" in
+    loop*|ram*|zram*|sr*|fd*) die "Refusing unsupported virtual or removable device: $DISK" ;;
+esac
 [[ -e "/sys/class/block/$DISK_NAME" ]] || die "Target is not a physical block device."
 [[ "$(lsblk -dnro TYPE "$DISK")" == "disk" ]] || die "Select a whole disk, not a partition."
+[[ "$(blockdev --getro "$DISK")" == "0" ]] || die "Target disk is read-only: $DISK"
 [[ -z "$(lsblk -nrpo MOUNTPOINT "$DISK" | sed '/^[[:space:]]*$/d')" ]] || die "Target has mounted filesystems. Unmount them before continuing."
+# Refuse to erase the device backing the active root or live installer medium.
+if command -v findmnt >/dev/null 2>&1; then
+    for mp in / /run/live/medium; do
+        src=$(findmnt -n -o SOURCE "$mp" 2>/dev/null || true)
+        [[ -b "$src" ]] || continue
+        pk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -n 1 || true)
+        if [[ "$src" == "$DISK" || "/dev/${pk}" == "$DISK" ]]; then
+            die "Refusing to erase the active boot or live medium: $DISK"
+        fi
+    done
+fi
 [[ "$HOSTNAME" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "Hostname must use lowercase letters, digits, and hyphens."
 [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "Username is invalid."
 [[ "$FLAVOR" == "base" || "$FLAVOR" == "desktop" ]] || die "Unknown install profile."
@@ -28,6 +47,8 @@ IFS= read -r PASSWORD || true
 [[ -n "$PASSWORD" ]] || die "Account password cannot be empty."
 [[ ${#PASSWORD} -ge 8 ]] || die "Use a password with at least 8 characters."
 [[ "$PASSWORD" != *:* ]] || die "Password cannot contain a colon."
+[[ "$PASSWORD" != *[[:cntrl:]]* ]] || die "Password cannot contain control characters."
+[[ "$PASSWORD" != "$USERNAME" ]] || die "Password cannot match the account username."
 
 for command in lsblk blockdev wipefs parted partprobe mkfs.vfat mkfs.ext4 debootstrap mount chroot blkid numfmt udevadm; do
     command -v "$command" >/dev/null 2>&1 || die "Required command is missing: $command"
@@ -46,6 +67,7 @@ fi
 
 cleanup() {
     set +e
+    unset PASSWORD 2>/dev/null || true
     for path in "$ROOT/dev/pts" "$ROOT/dev" "$ROOT/proc" "$ROOT/sys" "$ROOT/boot/efi"; do
         mountpoint -q "$path" && umount -R "$path"
     done
@@ -92,10 +114,13 @@ fi
 progress 64 "Configuring the installed system"
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
 EFI_UUID=$(blkid -s UUID -o value "$EFI_PART")
+[[ -n "$ROOT_UUID" && -n "$EFI_UUID" ]] || die "Failed to read filesystem UUIDs for /etc/fstab."
 cat > "$ROOT/etc/fstab" <<FSTAB
 UUID=$ROOT_UUID / ext4 defaults,errors=remount-ro 0 1
-UUID=$EFI_UUID /boot/efi vfat umask=0077 0 1
+UUID=$EFI_UUID /boot/efi vfat umask=0077,nodev,nosuid,noexec 0 1
+tmpfs /tmp tmpfs defaults,nosuid,nodev,mode=1777 0 0
 FSTAB
+chmod 0644 "$ROOT/etc/fstab"
 printf '%s\n' "$HOSTNAME" > "$ROOT/etc/hostname"
 cat > "$ROOT/etc/hosts" <<HOSTS
 127.0.0.1 localhost
@@ -172,10 +197,15 @@ LIGHTDM
     chroot "$ROOT" systemctl enable NetworkManager.service lightdm.service
 fi
 
+if [[ -f /usr/share/lunaos/security/99-lunaos-hardening.conf ]]; then
+    install -D -m 0644 /usr/share/lunaos/security/99-lunaos-hardening.conf "$ROOT/etc/sysctl.d/99-lunaos-hardening.conf"
+fi
+
 chroot "$ROOT" systemctl enable NetworkManager.service
 
 chroot "$ROOT" useradd --create-home --shell /bin/bash --groups sudo "$USERNAME"
-printf '%s:%s\n' "$USERNAME" "$PASSWORD" | chroot "$ROOT" chpasswd
+printf '%s:%s\n' "$USERNAME" "$PASSWORD" | chroot "$ROOT" chpasswd -c YESCRYPT
+unset PASSWORD
 chroot "$ROOT" passwd --lock root
 chroot "$ROOT" usermod --append --groups audio,video "$USERNAME"
 
@@ -183,7 +213,7 @@ cat > "$ROOT/etc/default/grub" <<'GRUB'
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=3
 GRUB_DISTRIBUTOR="LunaOS"
-GRUB_CMDLINE_LINUX_DEFAULT="quiet"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet init_on_alloc=1 init_on_free=1 slab_nomerge page_alloc.shuffle=1 pti=on vsyscall=none debugfs=off"
 GRUB_CMDLINE_LINUX=""
 GRUB_DISABLE_OS_PROBER=true
 GRUB
@@ -195,6 +225,7 @@ else
     chroot "$ROOT" grub-install --target=i386-pc --recheck "$DISK"
 fi
 chroot "$ROOT" update-grub
+[[ -f "$ROOT/boot/grub/grub.cfg" ]] && chmod 0600 "$ROOT/boot/grub/grub.cfg"
 chroot "$ROOT" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get clean
 
 progress 100 "Installation complete"

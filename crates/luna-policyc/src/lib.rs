@@ -23,9 +23,14 @@ const BPF_RET_K: u16 = 0x06;
 const ARCH_OFFSET: u32 = 4;
 const NR_OFFSET: u32 = 0;
 const ARG0_OFFSET: u32 = 16;
+// Both Arch::X86_64 and Arch::Aarch64 are little-endian ABIs.
+const ARG0_HI_OFFSET: u32 = 20;
 const ARG2_OFFSET: u32 = 32;
+const ARG2_HI_OFFSET: u32 = 36;
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 const MAX_BPF_INSNS: usize = 4096;
+const MAX_PATH_LEN: usize = 4096;
+const MAX_LANDLOCK_RULES: usize = 128;
 const PROT_WRITE_EXEC: u32 = 0x6;
 
 // Namespace, ptrace and process-control flags forbidden in clone().
@@ -290,14 +295,14 @@ impl SeccompProgram {
 pub fn hard_banned_syscalls(arch: Arch) -> &'static [u32] {
     match arch {
         Arch::X86_64 => &[
-            16, 101, 134, 135, 165, 166, 175, 176, 246, 248, 249, 250, 272, 298, 303, 304, 308,
-            310, 311, 320, 321, 323, 425, 426, 427, 428, 429, 430, 431, 432, 433, 435, 436, 437,
-            438, 440, 442,
+            16, 101, 134, 135, 154, 155, 161, 163, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+            175, 176, 227, 246, 248, 249, 250, 272, 298, 303, 304, 308, 310, 311, 313, 320, 321,
+            323, 425, 426, 427, 428, 429, 430, 431, 432, 433, 435, 436, 437, 438, 440, 442,
         ],
         Arch::Aarch64 => &[
-            29, 39, 40, 92, 97, 104, 105, 106, 117, 217, 218, 219, 241, 264, 265, 268, 270, 271,
-            273, 280, 282, 294, 425, 426, 427, 428, 429, 430, 431, 432, 433, 435, 436, 437, 438,
-            440, 442,
+            29, 39, 40, 41, 51, 92, 97, 104, 105, 106, 114, 117, 142, 161, 162, 217, 218, 219, 224,
+            225, 241, 264, 265, 268, 270, 271, 273, 280, 282, 294, 425, 426, 427, 428, 429, 430,
+            431, 432, 433, 435, 436, 437, 438, 440, 442,
         ],
     }
 }
@@ -309,8 +314,11 @@ pub fn is_hard_banned_syscall(arch: Arch, nr: u32) -> bool {
 fn emit_specialized(instructions: &mut Vec<BpfInsn>, nr: u32, kind: u8) {
     match kind {
         1 => {
-            // mmap/mprotect: reject simultaneous PROT_WRITE | PROT_EXEC.
-            instructions.push(BpfInsn::new(BPF_JMP_JEQ_K, 0, 5, nr));
+            // mmap/mprotect: reject non-zero upper 32 bits of prot and simultaneous PROT_WRITE | PROT_EXEC.
+            instructions.push(BpfInsn::new(BPF_JMP_JEQ_K, 0, 8, nr));
+            instructions.push(BpfInsn::load(ARG2_HI_OFFSET));
+            instructions.push(BpfInsn::new(BPF_JMP_JEQ_K, 1, 0, 0));
+            instructions.push(BpfInsn::ret(SECCOMP_RET_KILL_PROCESS));
             instructions.push(BpfInsn::load(ARG2_OFFSET));
             instructions.push(BpfInsn::new(BPF_ALU_AND_K, 0, 0, PROT_WRITE_EXEC));
             instructions.push(BpfInsn::new(BPF_JMP_JEQ_K, 0, 1, PROT_WRITE_EXEC));
@@ -318,8 +326,11 @@ fn emit_specialized(instructions: &mut Vec<BpfInsn>, nr: u32, kind: u8) {
             instructions.push(BpfInsn::ret(SECCOMP_RET_ALLOW));
         }
         2 => {
-            // clone(): forbid namespace and ptrace-related flags; clone3 is not allowlisted.
-            instructions.push(BpfInsn::new(BPF_JMP_JEQ_K, 0, 4, nr));
+            // clone(): reject non-zero upper 32 bits and forbid namespace/ptrace flags; clone3 is not allowlisted.
+            instructions.push(BpfInsn::new(BPF_JMP_JEQ_K, 0, 7, nr));
+            instructions.push(BpfInsn::load(ARG0_HI_OFFSET));
+            instructions.push(BpfInsn::new(BPF_JMP_JEQ_K, 1, 0, 0));
+            instructions.push(BpfInsn::ret(SECCOMP_RET_KILL_PROCESS));
             instructions.push(BpfInsn::load(ARG0_OFFSET));
             instructions.push(BpfInsn::new(BPF_JMP_JSET_K, 0, 1, CLONE_FORBIDDEN_FLAGS));
             instructions.push(BpfInsn::ret(SECCOMP_RET_KILL_PROCESS));
@@ -386,6 +397,7 @@ pub fn compile_seccomp(arch: Arch, profile: &str) -> Result<SeccompProgram, Poli
 pub fn verify_seccomp_program(program: &SeccompProgram) -> Result<(), PolicyError> {
     let ins = program.instructions();
     if ins.len() < 5
+        || ins.len() > MAX_BPF_INSNS
         || ins[0] != BpfInsn::load(ARCH_OFFSET)
         || ins[1] != BpfInsn::new(BPF_JMP_JEQ_K, 1, 0, program.arch.audit_arch())
         || ins[2] != BpfInsn::ret(SECCOMP_RET_KILL_PROCESS)
@@ -397,15 +409,139 @@ pub fn verify_seccomp_program(program: &SeccompProgram) -> Result<(), PolicyErro
     {
         return Err(PolicyError::UnsupportedArchitecture);
     }
+    // Validate every opcode, load offset, and forward jump target stays in bounds.
+    for (pc, inst) in ins.iter().enumerate() {
+        match inst.code {
+            BPF_LD_W_ABS => {
+                if !matches!(
+                    inst.k,
+                    ARCH_OFFSET
+                        | NR_OFFSET
+                        | ARG0_OFFSET
+                        | ARG0_HI_OFFSET
+                        | ARG2_OFFSET
+                        | ARG2_HI_OFFSET
+                ) {
+                    return Err(PolicyError::UnsupportedArchitecture);
+                }
+            }
+            BPF_JMP_JEQ_K | BPF_JMP_JSET_K => {
+                let jt = pc
+                    .checked_add(1)
+                    .and_then(|v| v.checked_add(inst.jt as usize))
+                    .ok_or(PolicyError::UnsupportedArchitecture)?;
+                let jf = pc
+                    .checked_add(1)
+                    .and_then(|v| v.checked_add(inst.jf as usize))
+                    .ok_or(PolicyError::UnsupportedArchitecture)?;
+                if jt >= ins.len() || jf >= ins.len() {
+                    return Err(PolicyError::UnsupportedArchitecture);
+                }
+            }
+            BPF_ALU_AND_K | BPF_RET_K => {}
+            _ => return Err(PolicyError::UnsupportedArchitecture),
+        }
+    }
+    let arch = program.arch.audit_arch();
+    let calls = program.arch.syscall_numbers();
+    // Wrong architecture and unknown syscalls must always be killed.
+    if evaluate_seccomp(
+        program,
+        SeccompData {
+            arch: arch ^ 1,
+            nr: calls.read,
+            args: [0; 6],
+        },
+    ) != SECCOMP_RET_KILL_PROCESS
+        || evaluate_seccomp(
+            program,
+            SeccompData {
+                arch,
+                nr: u32::MAX,
+                args: [0; 6],
+            },
+        ) != SECCOMP_RET_KILL_PROCESS
+    {
+        return Err(PolicyError::UnsupportedArchitecture);
+    }
+    if program.arch == Arch::X86_64
+        && (evaluate_seccomp(
+            program,
+            SeccompData {
+                arch,
+                nr: X32_SYSCALL_BIT,
+                args: [0; 6],
+            },
+        ) != SECCOMP_RET_KILL_PROCESS
+            || evaluate_seccomp(
+                program,
+                SeccompData {
+                    arch,
+                    nr: X32_SYSCALL_BIT | calls.read,
+                    args: [0; 6],
+                },
+            ) != SECCOMP_RET_KILL_PROCESS)
+    {
+        return Err(PolicyError::UnsupportedArchitecture);
+    }
     for nr in hard_banned_syscalls(program.arch) {
         if evaluate_seccomp(
             program,
             SeccompData {
-                arch: program.arch.audit_arch(),
+                arch,
                 nr: *nr,
                 args: [0; 6],
             },
         ) != SECCOMP_RET_KILL_PROCESS
+        {
+            return Err(PolicyError::UnsupportedArchitecture);
+        }
+    }
+    // Verify W^X and upper-word smuggling checks on mmap/mprotect.
+    for nr in [calls.mmap, calls.mprotect] {
+        if evaluate_seccomp(
+            program,
+            SeccompData {
+                arch,
+                nr,
+                args: [0, 0, u64::from(PROT_WRITE_EXEC), 0, 0, 0],
+            },
+        ) != SECCOMP_RET_KILL_PROCESS
+            || evaluate_seccomp(
+                program,
+                SeccompData {
+                    arch,
+                    nr,
+                    args: [0, 0, 1_u64 << 32, 0, 0, 0],
+                },
+            ) != SECCOMP_RET_KILL_PROCESS
+        {
+            return Err(PolicyError::UnsupportedArchitecture);
+        }
+    }
+    // Verify forbidden namespace/ptrace flags and upper-word smuggling on clone.
+    if evaluate_seccomp(
+        program,
+        SeccompData {
+            arch,
+            nr: calls.clone,
+            args: [1_u64 << 32, 0, 0, 0, 0, 0],
+        },
+    ) != SECCOMP_RET_KILL_PROCESS
+    {
+        return Err(PolicyError::UnsupportedArchitecture);
+    }
+    for bit in 0..32_u32 {
+        let flag = 1_u32 << bit;
+        if CLONE_FORBIDDEN_FLAGS & flag != 0
+            && evaluate_seccomp(
+                program,
+                SeccompData {
+                    arch,
+                    nr: calls.clone,
+                    args: [u64::from(flag), 0, 0, 0, 0, 0],
+                },
+            ) != SECCOMP_RET_KILL_PROCESS
         {
             return Err(PolicyError::UnsupportedArchitecture);
         }
@@ -434,7 +570,9 @@ pub fn evaluate_seccomp(program: &SeccompProgram, data: SeccompData) -> u32 {
                     ARCH_OFFSET => data.arch,
                     NR_OFFSET => data.nr,
                     ARG0_OFFSET => data.args[0] as u32,
+                    ARG0_HI_OFFSET => (data.args[0] >> 32) as u32,
                     ARG2_OFFSET => data.args[2] as u32,
+                    ARG2_HI_OFFSET => (data.args[2] >> 32) as u32,
                     _ => return SECCOMP_RET_KILL_PROCESS,
                 };
                 pc += 1;
@@ -475,7 +613,11 @@ impl NormalizedPath {
 
 fn validate_absolute_path(path: &str) -> Result<(), PolicyError> {
     let bytes = path.as_bytes();
-    if bytes.len() < 2 || bytes[0] != b'/' || bytes[bytes.len() - 1] == b'/' {
+    if bytes.len() < 2
+        || bytes.len() > MAX_PATH_LEN
+        || bytes[0] != b'/'
+        || bytes[bytes.len() - 1] == b'/'
+    {
         return Err(PolicyError::InvalidPath);
     }
     let mut comp_len = 0_usize;
@@ -483,7 +625,7 @@ fn validate_absolute_path(path: &str) -> Result<(), PolicyError> {
     let mut i = 1_usize;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\0' || b == b'\\' {
+        if b < 0x20 || b == 0x7f || b == b'\\' {
             return Err(PolicyError::InvalidPath);
         }
         if b == b'/' {
@@ -598,13 +740,16 @@ impl LandlockPlan {
 }
 
 pub fn compile_landlock_plan(rules: &[(String, FsAccess)]) -> Result<LandlockPlan, PolicyError> {
-    if rules.is_empty() {
+    if rules.is_empty() || rules.len() > MAX_LANDLOCK_RULES {
         return Err(PolicyError::InvalidPath);
     }
-    let mut compiled = Vec::with_capacity(rules.len());
+    let mut compiled: Vec<LandlockPathRule> = Vec::with_capacity(rules.len());
     for (path, access) in rules {
         let normalized = normalize_absolute_path(path)?;
         if !matches!(access.0, x if x == FsAccess::READ_ONLY.0 || x == FsAccess::READ_WRITE.0) {
+            return Err(PolicyError::InvalidPath);
+        }
+        if compiled.iter().any(|existing| existing.path == normalized) {
             return Err(PolicyError::InvalidPath);
         }
         compiled.push(LandlockPathRule {
@@ -692,8 +837,9 @@ pub struct CilPolicy {
 }
 
 fn cil_identifier(app_id: &str) -> Result<String, PolicyError> {
-    if app_id.is_empty()
-        || app_id.len() > 96
+    if !(3..=96).contains(&app_id.len())
+        || !app_id.as_bytes()[0].is_ascii_alphanumeric()
+        || app_id.contains("..")
         || !app_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
@@ -866,6 +1012,55 @@ mod tests {
         assert!(normalize_absolute_path("/var/lib/luna/app1/../app2").is_err());
         assert!(normalize_absolute_path("relative/path").is_err());
         assert!(normalize_absolute_path("/safe/\0bad").is_err());
+        assert!(normalize_absolute_path("/safe/\nbad").is_err());
+        assert!(normalize_absolute_path("/safe/\x7fbad").is_err());
+        assert!(
+            compile_landlock_plan(&[
+                ("/var/lib/luna/app1".to_owned(), FsAccess::READ_ONLY),
+                ("/var/lib/luna/app1".to_owned(), FsAccess::READ_WRITE),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn high_word_smuggling_on_mmap_mprotect_and_clone_is_killed() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let p = compile_seccomp(arch, "strict-desktop-v1").unwrap();
+            let calls = arch.syscall_numbers();
+            for nr in [calls.mmap, calls.mprotect] {
+                assert_eq!(
+                    evaluate_seccomp(
+                        &p,
+                        SeccompData {
+                            arch: arch.audit_arch(),
+                            nr,
+                            args: [0, 0, (1_u64 << 32) | 5, 0, 0, 0],
+                        },
+                    ),
+                    SECCOMP_RET_KILL_PROCESS
+                );
+            }
+            assert_eq!(
+                evaluate_seccomp(
+                    &p,
+                    SeccompData {
+                        arch: arch.audit_arch(),
+                        nr: calls.clone,
+                        args: [(1_u64 << 32) | 0x0001_0000, 0, 0, 0, 0, 0],
+                    },
+                ),
+                SECCOMP_RET_KILL_PROCESS
+            );
+        }
+    }
+
+    #[test]
+    fn cil_rejects_short_traversal_or_non_alnum_leading_app_ids() {
+        assert!(generate_selinux_cil("ab", 1, 2).is_err());
+        assert!(generate_selinux_cil(".hidden", 1, 2).is_err());
+        assert!(generate_selinux_cil("-flag", 1, 2).is_err());
+        assert!(generate_selinux_cil("org..bad", 1, 2).is_err());
     }
 
     proptest! {
@@ -929,7 +1124,7 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(48)]
+    #[kani::unwind(80)]
     fn verify_seccomp_x86_64_invariants() {
         let arch = Arch::X86_64;
         // Skip the 37 redundant concrete evaluations inside verify_seccomp_program;
@@ -964,7 +1159,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(48)]
+    #[kani::unwind(80)]
     fn verify_seccomp_aarch64_invariants() {
         let arch = Arch::Aarch64;
         let program = build_seccomp_program(arch, "strict-desktop-v1").unwrap();

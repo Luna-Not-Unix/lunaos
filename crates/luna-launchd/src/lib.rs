@@ -214,6 +214,30 @@ impl IntegrityVerifiedManifest {
 }
 
 const MAX_SIGNED_METADATA_BYTES: usize = 1024 * 1024;
+const MAX_FILE_GRANTS: usize = 64;
+const MAX_NETWORK_GRANTS: usize = 64;
+const MAX_PORTS_PER_GRANT: usize = 64;
+
+fn has_control_chars(value: &str) -> bool {
+    value.bytes().any(|b| b.is_ascii_control())
+}
+
+fn is_valid_package_digest(digest: &str) -> bool {
+    digest.len() == 71
+        && digest.starts_with("sha256:")
+        && digest.as_bytes()[7..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+
+fn is_valid_app_id(app_id: &str) -> bool {
+    (3..=96).contains(&app_id.len())
+        && app_id.as_bytes()[0].is_ascii_alphanumeric()
+        && !app_id.contains("..")
+        && app_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
 
 fn decode_hex_32(text: &str) -> Result<[u8; 32], VerifyError> {
     if text.len() != 64 {
@@ -263,29 +287,36 @@ fn metadata_gate(
 
 fn validate_manifest(manifest: &Manifest) -> Result<(), VerifyError> {
     if manifest.schema_version != 1
-        || manifest.app_id.is_empty()
-        || manifest.app_id.len() > 128
-        || !manifest
-            .app_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+        || !is_valid_app_id(&manifest.app_id)
         || manifest.version.is_empty()
         || manifest.version.len() > 64
+        || has_control_chars(&manifest.version)
+        || manifest.version.trim() != manifest.version
         || manifest.publisher.name.is_empty()
         || manifest.publisher.name.len() > 128
+        || has_control_chars(&manifest.publisher.name)
+        || manifest.publisher.name.trim() != manifest.publisher.name
         || manifest.publisher.key_id.len() < 16
         || manifest.publisher.key_id.len() > 128
+        || has_control_chars(&manifest.publisher.key_id)
+        || manifest
+            .publisher
+            .key_id
+            .bytes()
+            .any(|b| b.is_ascii_whitespace())
+        || !is_valid_package_digest(&manifest.package_digest)
         || manifest.entrypoint.is_empty()
         || manifest.entrypoint.len() > 64
         || manifest
             .entrypoint
             .iter()
-            .any(|arg| arg.is_empty() || arg.len() > 4096)
+            .any(|arg| arg.is_empty() || arg.len() > 4096 || has_control_chars(arg))
         || manifest.resources.io_weight == 0
         || manifest.resources.io_weight > 10_000
     {
         return Err(VerifyError::InvalidManifest);
     }
+    luna_policyc::normalize_absolute_path(&manifest.entrypoint[0]).map_err(VerifyError::Policy)?;
     if manifest.sandbox.profile != "strict-desktop-v1" {
         return Err(VerifyError::UnsupportedProfile);
     }
@@ -302,24 +333,54 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), VerifyError> {
     if !manifest.permissions.network.is_empty() && manifest.sandbox.network_mode != "brokered" {
         return Err(VerifyError::InvalidManifest);
     }
-    if manifest
-        .permissions
-        .network
-        .iter()
-        .any(|grant| grant.ports.is_empty() || grant.ports.contains(&0))
+    if manifest.permissions.network.len() > MAX_NETWORK_GRANTS
+        || manifest.permissions.files.len() > MAX_FILE_GRANTS
     {
         return Err(VerifyError::InvalidManifest);
     }
+    let mut seen_net: Vec<(NetworkProtocol, String)> =
+        Vec::with_capacity(manifest.permissions.network.len());
+    for grant in &manifest.permissions.network {
+        let normalized_host =
+            luna_egressd::normalize_host(&grant.host).map_err(|_| VerifyError::InvalidManifest)?;
+        if grant.ports.is_empty()
+            || grant.ports.len() > MAX_PORTS_PER_GRANT
+            || grant.ports.contains(&0)
+        {
+            return Err(VerifyError::InvalidManifest);
+        }
+        let mut sorted_ports = grant.ports.clone();
+        sorted_ports.sort_unstable();
+        if sorted_ports.windows(2).any(|w| w[0] == w[1]) {
+            return Err(VerifyError::InvalidManifest);
+        }
+        if seen_net
+            .iter()
+            .any(|(proto, host)| *proto == grant.protocol && host == &normalized_host)
+        {
+            return Err(VerifyError::InvalidManifest);
+        }
+        seen_net.push((grant.protocol, normalized_host));
+    }
+    let mut seen_files: Vec<String> = Vec::with_capacity(manifest.permissions.files.len());
     for file in &manifest.permissions.files {
         // Write-only grants require a distinct, audited Landlock directory/file
         // model. Reject them rather than accidentally widening them to read-write.
         if file.access == FileAccess::Write {
             return Err(VerifyError::InvalidManifest);
         }
-        luna_policyc::normalize_absolute_path(&file.path).map_err(VerifyError::Policy)?;
-        if !luna_policyc::path_is_strictly_beneath("/run/luna/portals", &file.path) {
+        let normalized =
+            luna_policyc::normalize_absolute_path(&file.path).map_err(VerifyError::Policy)?;
+        if !luna_policyc::path_is_strictly_beneath("/run/luna/portals", normalized.as_str()) {
             return Err(VerifyError::InvalidManifest);
         }
+        if seen_files
+            .iter()
+            .any(|existing| existing == normalized.as_str())
+        {
+            return Err(VerifyError::InvalidManifest);
+        }
+        seen_files.push(normalized.as_str().to_owned());
     }
     Ok(())
 }
@@ -527,8 +588,7 @@ pub struct KvmMicroVmRuntime {
     pub config: KvmMicroVmConfig,
 }
 
-fn sha256_file(path: &Path) -> Result<[u8; 32], RuntimeError> {
-    let mut file = File::open(path).map_err(|_| RuntimeError::InvalidMicroVmConfig)?;
+fn sha256_file_handle(mut file: File) -> Result<[u8; 32], RuntimeError> {
     let mut hash = Sha256::new();
     io::copy(&mut file, &mut HashingWriter(&mut hash))
         .map_err(|_| RuntimeError::InvalidMicroVmConfig)?;
@@ -555,19 +615,16 @@ impl SandboxRuntime for KvmMicroVmRuntime {
             return Err(RuntimeError::InvalidMicroVmConfig);
         }
         luna_sys::probe_kvm().map_err(|_| RuntimeError::KvmUnavailable)?;
-        for path in [
-            &self.config.qemu_path,
-            &self.config.kernel_path,
-            &self.config.initrd_path,
-        ] {
-            let metadata =
-                std::fs::symlink_metadata(path).map_err(|_| RuntimeError::InvalidMicroVmConfig)?;
-            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-                return Err(RuntimeError::InvalidMicroVmConfig);
-            }
-        }
-        if sha256_file(&self.config.kernel_path)? != self.config.kernel_sha256
-            || sha256_file(&self.config.initrd_path)? != self.config.initrd_sha256
+        // Open each artifact once via openat2 (no symlinks/magiclinks) to avoid TOCTOU
+        // between metadata validation and SHA-256 measurement.
+        let _qemu_file = luna_sys::open_file_readonly_beneath(&self.config.qemu_path)
+            .map_err(|_| RuntimeError::InvalidMicroVmConfig)?;
+        let kernel_file = luna_sys::open_file_readonly_beneath(&self.config.kernel_path)
+            .map_err(|_| RuntimeError::InvalidMicroVmConfig)?;
+        let initrd_file = luna_sys::open_file_readonly_beneath(&self.config.initrd_path)
+            .map_err(|_| RuntimeError::InvalidMicroVmConfig)?;
+        if sha256_file_handle(kernel_file)? != self.config.kernel_sha256
+            || sha256_file_handle(initrd_file)? != self.config.initrd_sha256
         {
             return Err(RuntimeError::ImageDigestMismatch);
         }
@@ -618,9 +675,16 @@ impl RollbackLedger {
             .write(true)
             .create(true)
             .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&self.lock_path)
             .map_err(|e| VerifyError::RollbackStore(e.kind()))?;
+        if !lock
+            .metadata()
+            .map_err(|e| VerifyError::RollbackStore(e.kind()))?
+            .is_file()
+        {
+            return Err(VerifyError::RollbackStore(io::ErrorKind::InvalidInput));
+        }
         luna_sys::lock_exclusive(&lock).map_err(|e| VerifyError::RollbackStore(e.kind()))?;
         let result = (|| {
             let last = luna_sys::read_version_file(&self.path)
@@ -700,6 +764,64 @@ mod tests {
             ports: vec![443],
         });
         assert_eq!(validate_manifest(&bad), Err(VerifyError::InvalidManifest));
+
+        let mut bad_host = sample_manifest();
+        bad_host.sandbox.network_mode = "brokered".into();
+        bad_host.permissions.network.push(NetworkGrant {
+            protocol: NetworkProtocol::Tcp,
+            host: "0177.0.0.1".into(),
+            ports: vec![443],
+        });
+        assert_eq!(
+            validate_manifest(&bad_host),
+            Err(VerifyError::InvalidManifest)
+        );
+
+        let mut dup_port = sample_manifest();
+        dup_port.sandbox.network_mode = "brokered".into();
+        dup_port.permissions.network.push(NetworkGrant {
+            protocol: NetworkProtocol::Tcp,
+            host: "example.com".into(),
+            ports: vec![443, 443],
+        });
+        assert_eq!(
+            validate_manifest(&dup_port),
+            Err(VerifyError::InvalidManifest)
+        );
+
+        let mut bad_entry = sample_manifest();
+        bad_entry.entrypoint = vec!["relative/bin".into()];
+        assert!(validate_manifest(&bad_entry).is_err());
+
+        let mut ctrl_entry = sample_manifest();
+        ctrl_entry.entrypoint = vec!["/app/bin/main".into(), "--arg\nspoof".into()];
+        assert_eq!(
+            validate_manifest(&ctrl_entry),
+            Err(VerifyError::InvalidManifest)
+        );
+
+        let mut bad_app_id = sample_manifest();
+        bad_app_id.app_id = "..".into();
+        assert_eq!(
+            validate_manifest(&bad_app_id),
+            Err(VerifyError::InvalidManifest)
+        );
+
+        let mut dup_file = sample_manifest();
+        dup_file.permissions.files.push(FileGrant {
+            path: "/run/luna/portals/doc".into(),
+            access: FileAccess::Read,
+            revocable: true,
+        });
+        dup_file.permissions.files.push(FileGrant {
+            path: "/run/luna/portals/doc".into(),
+            access: FileAccess::ReadWrite,
+            revocable: true,
+        });
+        assert_eq!(
+            validate_manifest(&dup_file),
+            Err(VerifyError::InvalidManifest)
+        );
     }
 
     #[test]

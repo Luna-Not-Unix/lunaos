@@ -23,7 +23,6 @@ const APP_DEVICE_ELF: &[u8] = include_bytes!(env!("CHILD_APP_DEVICE_ELF"));
 const APP_RESOURCE_ELF: &[u8] = include_bytes!(env!("CHILD_APP_RESOURCE_ELF"));
 
 const CSPACE_SIZE_BITS: usize = 3;
-const CANARY_VADDR: usize = 0x7000_0000;
 const CAP_FAULT_LABEL: sel4::Word = 1;
 const VM_FAULT_LABEL: sel4::Word = 5;
 const SERVICE_POOL_SIZE_BITS: usize = 16;
