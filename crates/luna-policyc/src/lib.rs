@@ -308,7 +308,85 @@ pub fn hard_banned_syscalls(arch: Arch) -> &'static [u32] {
 }
 
 pub fn is_hard_banned_syscall(arch: Arch, nr: u32) -> bool {
-    hard_banned_syscalls(arch).contains(&nr)
+    match arch {
+        Arch::X86_64 => matches!(
+            nr,
+            16 | 101
+                | 134
+                | 135
+                | 154
+                | 155
+                | 161
+                | 163
+                | 165
+                | 166
+                | 167
+                | 168
+                | 169
+                | 170
+                | 171
+                | 172
+                | 173
+                | 175
+                | 176
+                | 227
+                | 246
+                | 248
+                | 249
+                | 250
+                | 272
+                | 298
+                | 303
+                | 304
+                | 308
+                | 310
+                | 311
+                | 313
+                | 320
+                | 321
+                | 323
+                | 425..=433
+                | 435..=438
+                | 440
+                | 442
+        ),
+        Arch::Aarch64 => matches!(
+            nr,
+            29 | 39
+                | 40
+                | 41
+                | 51
+                | 92
+                | 97
+                | 104
+                | 105
+                | 106
+                | 114
+                | 117
+                | 142
+                | 161
+                | 162
+                | 217
+                | 218
+                | 219
+                | 224
+                | 225
+                | 241
+                | 264
+                | 265
+                | 268
+                | 270
+                | 271
+                | 273
+                | 280
+                | 282
+                | 294
+                | 425..=433
+                | 435..=438
+                | 440
+                | 442
+        ),
+    }
 }
 
 fn emit_specialized(instructions: &mut Vec<BpfInsn>, nr: u32, kind: u8) {
@@ -1124,7 +1202,7 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(80)]
+    #[kani::unwind(48)]
     fn verify_seccomp_x86_64_invariants() {
         let arch = Arch::X86_64;
         // Skip the 37 redundant concrete evaluations inside verify_seccomp_program;
@@ -1159,7 +1237,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(80)]
+    #[kani::unwind(48)]
     fn verify_seccomp_aarch64_invariants() {
         let arch = Arch::Aarch64;
         let program = build_seccomp_program(arch, "strict-desktop-v1").unwrap();

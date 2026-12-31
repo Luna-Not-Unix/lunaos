@@ -75,7 +75,7 @@ pub struct KeySignature {
     pub sig: String,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SignedEnvelope<'a> {
     pub payload: &'a [u8],
     pub signatures: &'a [KeySignature],
@@ -272,7 +272,9 @@ fn domain_message(domain: &[u8], payload: &[u8]) -> Vec<u8> {
     message
 }
 
-fn validate_key_map(keys: &BTreeMap<String, TufKey>) -> Result<BTreeMap<String, [u8; 32]>, TufError> {
+fn validate_key_map(
+    keys: &BTreeMap<String, TufKey>,
+) -> Result<BTreeMap<String, [u8; 32]>, TufError> {
     let mut decoded = BTreeMap::new();
     for (id, key) in keys {
         if key.keytype != "ed25519" {
@@ -333,12 +335,11 @@ fn verify_role_signatures(
             continue;
         }
         let raw_key = keys.get(&sig_entry.keyid).ok_or(TufError::InvalidKey)?;
-        let verifying_key =
-            VerifyingKey::from_bytes(raw_key).map_err(|_| TufError::InvalidKey)?;
-        let raw_sig = decode_hex_fixed::<64>(&sig_entry.sig)
-            .ok_or(TufError::InvalidSignatureEncoding)?;
-        let signature = Signature::from_slice(&raw_sig)
-            .map_err(|_| TufError::InvalidSignatureEncoding)?;
+        let verifying_key = VerifyingKey::from_bytes(raw_key).map_err(|_| TufError::InvalidKey)?;
+        let raw_sig =
+            decode_hex_fixed::<64>(&sig_entry.sig).ok_or(TufError::InvalidSignatureEncoding)?;
+        let signature =
+            Signature::from_slice(&raw_sig).map_err(|_| TufError::InvalidSignatureEncoding)?;
         if verifying_key.verify_strict(&message, &signature).is_ok() {
             valid_count += 1;
         }
@@ -909,7 +910,11 @@ mod tests {
             10,
         )
         .unwrap();
-        let target = verified.targets.targets.get("apps/org.lunaos.term/1.0.0.pkg").unwrap();
+        let target = verified
+            .targets
+            .targets
+            .get("apps/org.lunaos.term/1.0.0.pkg")
+            .unwrap();
         assert!(verify_target_bytes(target, payload_bytes).is_ok());
         assert_eq!(
             verify_target_bytes(target, b"tampered-bundle!!"),

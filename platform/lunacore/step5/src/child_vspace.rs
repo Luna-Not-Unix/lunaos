@@ -1,0 +1,259 @@
+// Based on seL4/rust-sel4@f631577eb7def6fe6fb57fcaf7b8fd61bf144fcc.
+// SPDX-License-Identifier: BSD-2-Clause
+use alloc::vec::Vec;
+use core::ops::Range;
+
+use object::{
+    Object, ObjectSegment, SegmentFlags,
+    elf::{PF_R, PF_W, PF_X},
+};
+
+use crate::object_allocator::ObjectAllocator;
+
+const GRANULE_SIZE: usize = sel4::FrameObjectType::GRANULE.bytes();
+
+pub(crate) struct ChildVSpace {
+    pub(crate) vspace: sel4::cap::VSpace,
+    pub(crate) ipc_buffer_addr: usize,
+    pub(crate) ipc_buffer_cap: sel4::cap::Granule,
+}
+
+pub(crate) fn create_child_vspace<'a>(
+    allocator: &mut ObjectAllocator,
+    image: &'a impl Object<'a>,
+    caller_vspace: sel4::cap::VSpace,
+    free_page_addr: usize,
+    asid_pool: sel4::cap::AsidPool,
+) -> ChildVSpace {
+    let child_vspace = allocator.allocate_fixed_sized::<sel4::cap_type::VSpace>();
+    asid_pool
+        .asid_pool_assign(child_vspace)
+        .expect("failed to assign ASID to child VSpace");
+
+    let image_footprint = footprint(image);
+    let ipc_buffer_addr = image_footprint.end;
+    let total_end = ipc_buffer_addr
+        .checked_add(GRANULE_SIZE)
+        .expect("child VSpace footprint overflow");
+    map_intermediate_translation_tables(
+        allocator,
+        child_vspace,
+        image_footprint.start..total_end,
+        1,
+    );
+    map_image(
+        allocator,
+        child_vspace,
+        image_footprint,
+        image,
+        caller_vspace,
+        free_page_addr,
+    );
+
+    let ipc_buffer_cap = allocator.allocate_fixed_sized::<sel4::cap_type::Granule>();
+    ipc_buffer_cap
+        .frame_map(
+            child_vspace,
+            ipc_buffer_addr,
+            sel4::CapRights::read_write(),
+            sel4::VmAttributes::DEFAULT | sel4::VmAttributes::EXECUTE_NEVER,
+        )
+        .expect("failed to map child IPC buffer");
+    allocator.note_retained_frame();
+
+    ChildVSpace {
+        vspace: child_vspace,
+        ipc_buffer_addr,
+        ipc_buffer_cap,
+    }
+}
+
+fn footprint<'a>(image: &'a impl Object<'a>) -> Range<usize> {
+    let min: usize = image
+        .segments()
+        .map(|segment| segment.address())
+        .min()
+        .expect("child ELF contains no loadable segments")
+        .try_into()
+        .unwrap();
+    let max: usize = image
+        .segments()
+        .map(|segment| {
+            segment
+                .address()
+                .checked_add(segment.size())
+                .expect("ELF segment end overflow")
+        })
+        .max()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(min < max, "child ELF contains empty loadable range");
+    coarsen_footprint(&(min..max), GRANULE_SIZE)
+}
+
+fn map_intermediate_translation_tables(
+    allocator: &mut ObjectAllocator,
+    vspace: sel4::cap::VSpace,
+    footprint: Range<usize>,
+    first_level: usize,
+) {
+    for level in first_level..sel4::vspace_levels::NUM_LEVELS {
+        let span_bytes = 1usize << sel4::vspace_levels::span_bits(level);
+        let footprint_at_level = coarsen_footprint(&footprint, span_bytes);
+        for index in 0..(footprint_at_level.len() / span_bytes) {
+            let object_type = sel4::TranslationTableObjectType::from_level(level)
+                .expect("unsupported AArch64 translation-table level");
+            let address = footprint_at_level.start + index * span_bytes;
+            let table = allocator
+                .allocate(object_type.blueprint())
+                .cast::<sel4::cap_type::UnspecifiedIntermediateTranslationTable>();
+            table
+                .generic_intermediate_translation_table_map(
+                    object_type,
+                    vspace,
+                    address,
+                    sel4::VmAttributes::DEFAULT,
+                )
+                .expect("failed to map intermediate translation table");
+            allocator.note_retained_page_table();
+        }
+    }
+}
+
+fn map_image<'a>(
+    allocator: &mut ObjectAllocator,
+    vspace: sel4::cap::VSpace,
+    footprint: Range<usize>,
+    image: &'a impl Object<'a>,
+    caller_vspace: sel4::cap::VSpace,
+    free_page_addr: usize,
+) {
+    let page_count = footprint.len() / GRANULE_SIZE;
+    let mut pages = (0..page_count)
+        .map(|_| {
+            (
+                allocator.allocate_fixed_sized::<sel4::cap_type::Granule>(),
+                sel4::CapRightsBuilder::none(),
+                false,
+                false,
+            )
+        })
+        .collect::<Vec<(sel4::cap::Granule, sel4::CapRightsBuilder, bool, bool)>>();
+
+    for (page_cap, _, _, _) in &pages {
+        page_cap
+            .frame_map(
+                caller_vspace,
+                free_page_addr,
+                sel4::CapRights::read_write(),
+                sel4::VmAttributes::DEFAULT | sel4::VmAttributes::EXECUTE_NEVER,
+            )
+            .expect("failed to map frame for zero init");
+        unsafe {
+            core::ptr::write_bytes(free_page_addr as *mut u8, 0, GRANULE_SIZE);
+        }
+        page_cap
+            .frame_unmap()
+            .expect("failed to unmap zero-initialized frame");
+    }
+
+    for segment in image.segments() {
+        let segment_addr: usize = segment.address().try_into().unwrap();
+        let segment_size: usize = segment.size().try_into().unwrap();
+        let segment_end = segment_addr
+            .checked_add(segment_size)
+            .expect("ELF segment size overflow");
+        let segment_footprint = coarsen_footprint(&(segment_addr..segment_end), GRANULE_SIZE);
+        assert!(
+            segment_footprint.start >= footprint.start && segment_footprint.end <= footprint.end,
+            "ELF segment falls outside VSpace footprint"
+        );
+        let segment_page_count = segment_footprint.len() / GRANULE_SIZE;
+        let segment_data = segment.data().expect("ELF segment missing data slice");
+        assert!(
+            segment_data.len() <= segment_size,
+            "ELF segment file data exceeds memory size"
+        );
+        let data_end = segment_addr
+            .checked_add(segment_data.len())
+            .expect("ELF segment data end overflow");
+        let data_footprint = coarsen_footprint(&(segment_addr..data_end), GRANULE_SIZE);
+        let data_page_count = data_footprint.len() / GRANULE_SIZE;
+        let page_offset = (segment_footprint.start - footprint.start) / GRANULE_SIZE;
+
+        for (_, rights, executable, writable) in &mut pages[page_offset..][..segment_page_count] {
+            match segment.flags() {
+                SegmentFlags::Elf { p_flags, .. } => {
+                    assert!(
+                        !(p_flags.contains(PF_W) && p_flags.contains(PF_X)),
+                        "W^X violation in ELF segment flags"
+                    );
+                    if p_flags.contains(PF_R) {
+                        *rights = rights.read(true);
+                    }
+                    if p_flags.contains(PF_W) {
+                        *rights = rights.write(true);
+                        *writable = true;
+                    }
+                    if p_flags.contains(PF_X) {
+                        *rights = rights.grant(true);
+                        *executable = true;
+                    }
+                }
+                _ => panic!("non-ELF segment in child image"),
+            }
+        }
+
+        let mut data = segment_data;
+        let mut offset_into_page = segment_addr % GRANULE_SIZE;
+        for (page_cap, _, _, _) in &pages[page_offset..][..data_page_count] {
+            let data_len = (GRANULE_SIZE - offset_into_page).min(data.len());
+            if data_len != 0 {
+                page_cap
+                    .frame_map(
+                        caller_vspace,
+                        free_page_addr,
+                        sel4::CapRights::read_write(),
+                        sel4::VmAttributes::DEFAULT | sel4::VmAttributes::EXECUTE_NEVER,
+                    )
+                    .expect("failed to map frame for ELF copy");
+                unsafe {
+                    ((free_page_addr + offset_into_page) as *mut u8)
+                        .copy_from(data.as_ptr(), data_len);
+                }
+                page_cap
+                    .frame_unmap()
+                    .expect("failed to unmap ELF copy frame");
+                data = &data[data_len..];
+            }
+            offset_into_page = 0;
+        }
+    }
+
+    for (index, (page_cap, rights, executable, writable)) in pages.into_iter().enumerate() {
+        assert!(
+            !(executable && writable),
+            "W^X violation in child ELF mapping at page {}",
+            index
+        );
+        let address = footprint.start + index * GRANULE_SIZE;
+        let attributes = if executable {
+            sel4::VmAttributes::DEFAULT
+        } else {
+            sel4::VmAttributes::DEFAULT | sel4::VmAttributes::EXECUTE_NEVER
+        };
+        page_cap
+            .frame_map(vspace, address, rights.build(), attributes)
+            .expect("failed to map child ELF page");
+        allocator.note_retained_frame();
+    }
+}
+
+fn coarsen_footprint(footprint: &Range<usize>, granularity: usize) -> Range<usize> {
+    round_down(footprint.start, granularity)..footprint.end.next_multiple_of(granularity)
+}
+
+const fn round_down(value: usize, base: usize) -> usize {
+    value - value % base
+}

@@ -89,11 +89,7 @@ impl Default for ArchivePolicy {
             max_total_bytes: 1024 * 1024 * 1024,
             max_depth: 16,
             max_expansion_ratio: 100,
-            executable_prefixes: vec![
-                "bin/".to_owned(),
-                "lib/".to_owned(),
-                "libexec/".to_owned(),
-            ],
+            executable_prefixes: vec!["bin/".to_owned(), "lib/".to_owned(), "libexec/".to_owned()],
         }
     }
 }
@@ -218,7 +214,10 @@ pub fn validate_archive(
         }
         if entry.kind == EntryKind::RegularFile {
             let prefix = format!("{path}/");
-            if seen_kinds.keys().any(|existing| existing.starts_with(&prefix)) {
+            if seen_kinds
+                .keys()
+                .any(|existing| existing.starts_with(&prefix))
+            {
                 return Err(PkgError::PathTypeConflict);
             }
         }
@@ -228,7 +227,11 @@ pub fn validate_archive(
                 if entry.size > policy.max_single_file_bytes {
                     return Err(PkgError::FileTooLarge);
                 }
-                check_expansion_ratio(entry.size, entry.compressed_size, policy.max_expansion_ratio)?;
+                check_expansion_ratio(
+                    entry.size,
+                    entry.compressed_size,
+                    policy.max_expansion_ratio,
+                )?;
                 if entry.mode & MODE_EXEC_ANY != 0 {
                     let allowed = policy
                         .executable_prefixes
@@ -352,7 +355,10 @@ impl PackageTransaction {
     }
 
     pub fn abort(&mut self) -> Result<(), PkgError> {
-        if !matches!(self.state, TxnState::Idle | TxnState::Staged | TxnState::Verified) {
+        if !matches!(
+            self.state,
+            TxnState::Idle | TxnState::Staged | TxnState::Verified
+        ) {
             return Err(PkgError::InvalidTransition);
         }
         self.state = TxnState::Aborted;
@@ -438,10 +444,7 @@ mod tests {
             Err(PkgError::CaseCollision)
         );
         assert_eq!(
-            validate_archive(
-                &[file("bin", 0o644, 1), file("bin/app", 0o755, 1)],
-                &policy
-            ),
+            validate_archive(&[file("bin", 0o644, 1), file("bin/app", 0o755, 1)], &policy),
             Err(PkgError::PathTypeConflict)
         );
         assert_eq!(

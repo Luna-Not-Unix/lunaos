@@ -75,26 +75,6 @@ impl ObjectAllocator {
         self.next_slot()
     }
 
-    pub(crate) fn next_root_fault_cap(
-        &mut self,
-        source: sel4::cap::Endpoint,
-        badge: sel4::Word,
-    ) -> usize {
-        let slot_index = self.next_slot();
-        sel4::init_thread::slot::CNODE
-            .cap()
-            .absolute_cptr(
-                sel4::init_thread::Slot::<sel4::cap_type::Endpoint>::from_index(slot_index).cptr(),
-            )
-            .mint(
-                &sel4::init_thread::slot::CNODE.cap().absolute_cptr(source),
-                sel4::CapRights::write_only(),
-                badge,
-            )
-            .expect("failed to mint the temporary task fault capability");
-        slot_index
-    }
-
     pub(crate) fn allocate(
         &mut self,
         blueprint: sel4::ObjectBlueprint,
@@ -149,14 +129,6 @@ impl ObjectAllocator {
             .absolute_cptr(cap)
             .delete()
             .expect("failed to delete a temporary bootstrap capability");
-    }
-
-    pub(crate) fn delete_slot<T: sel4::CapType>(&self, slot_index: usize) {
-        sel4::init_thread::slot::CNODE
-            .cap()
-            .absolute_cptr(sel4::init_thread::Slot::<T>::from_index(slot_index).cptr())
-            .delete()
-            .expect("failed to delete a temporary capability slot");
     }
 
     pub(crate) fn note_retained_frame(&mut self) {
